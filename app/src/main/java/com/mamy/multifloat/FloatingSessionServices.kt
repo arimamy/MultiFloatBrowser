@@ -93,21 +93,21 @@ abstract class BaseFloatingSessionService : Service() {
         return TextView(this).apply {
             text = textLabel
             setTextColor(Color.parseColor(textHex))
-            textSize = 12f
+            textSize = 11f
             gravity = Gravity.CENTER
-            val padH = (9 * resources.displayMetrics.density).toInt()
+            val padH = (7 * resources.displayMetrics.density).toInt()
             val padV = (4 * resources.displayMetrics.density).toInt()
             setPadding(padH, padV, padH, padV)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 16 * resources.displayMetrics.density
+                cornerRadius = 14 * resources.displayMetrics.density
                 setColor(Color.parseColor(bgHex))
             }
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                leftMargin = (5 * resources.displayMetrics.density).toInt()
+                leftMargin = (4 * resources.displayMetrics.density).toInt()
             }
             layoutParams = lp
         }
@@ -123,13 +123,13 @@ abstract class BaseFloatingSessionService : Service() {
         val profile = getProfileForSession(sessionNumber)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
-        val minWidthPx = (175 * density).toInt()
-        val minHeightPx = (190 * density).toInt()
+        val minWidthPx = (210 * density).toInt()
+        val minHeightPx = (200 * density).toInt()
         val maxWidthPx = (resources.displayMetrics.widthPixels * 0.96).toInt()
         val maxHeightPx = (resources.displayMetrics.heightPixels * 0.82).toInt()
 
-        currentWidthPx = (255 * density).toInt()
-        currentHeightPx = (350 * density).toInt()
+        currentWidthPx = (285 * density).toInt()
+        currentHeightPx = (370 * density).toInt()
 
         params = WindowManager.LayoutParams(
             currentWidthPx,
@@ -139,8 +139,8 @@ abstract class BaseFloatingSessionService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = ((sessionNumber - 1) % 3) * (22 * density).toInt()
-            y = (85 * density).toInt() + ((sessionNumber - 1) % 4) * (30 * density).toInt()
+            x = ((sessionNumber - 1) % 3) * (20 * density).toInt()
+            y = (85 * density).toInt() + ((sessionNumber - 1) % 4) * (28 * density).toInt()
         }
 
         rootView = LinearLayout(this).apply {
@@ -164,9 +164,9 @@ abstract class BaseFloatingSessionService : Service() {
                 setColor(Color.parseColor("#1F2633"))
             }
             setPadding(
-                (9 * density).toInt(),
+                (8 * density).toInt(),
                 (6 * density).toInt(),
-                (7 * density).toInt(),
+                (6 * density).toInt(),
                 (6 * density).toInt()
             )
         }
@@ -176,38 +176,42 @@ abstract class BaseFloatingSessionService : Service() {
             setTextColor(Color.WHITE)
             textSize = 11f
             setPadding(
-                (7 * density).toInt(),
+                (6 * density).toInt(),
                 (3 * density).toInt(),
-                (7 * density).toInt(),
+                (6 * density).toInt(),
                 (3 * density).toInt()
             )
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 10 * density
+                cornerRadius = 9 * density
                 setColor(Color.parseColor(profile.accentColor))
             }
         }
 
         val title = TextView(this).apply {
-            text = "${profile.browserName} • Glisser"
+            text = profile.browserName
             setTextColor(Color.parseColor("#F3F4F6"))
-            textSize = 12f
+            textSize = 11f
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
             ).apply {
-                leftMargin = (7 * density).toInt()
+                leftMargin = (6 * density).toInt()
             }
         }
 
+        val igBtn = makePillButton("IG", "#C13584")
+        val prBtn = makePillButton("PR", "#2563EB")
         val reloadBtn = makePillButton("↻", "#2E3748")
         val minBtn = makePillButton("—", "#2E3748")
         val closeBtn = makePillButton("✕", "#991B1B")
 
         header.addView(badge)
         header.addView(title)
+        header.addView(igBtn)
+        header.addView(prBtn)
         header.addView(reloadBtn)
         header.addView(minBtn)
         header.addView(closeBtn)
@@ -266,7 +270,9 @@ abstract class BaseFloatingSessionService : Service() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    injectUserScript(view)
+                    if (url != null && url.contains("pr.social")) {
+                        injectUserScript(view)
+                    }
                 }
             }
             loadUrl("https://pr.social/tasks")
@@ -318,6 +324,8 @@ abstract class BaseFloatingSessionService : Service() {
             }
         }
 
+        igBtn.setOnClickListener { webView.loadUrl("https://www.instagram.com/") }
+        prBtn.setOnClickListener { webView.loadUrl("https://pr.social/tasks") }
         reloadBtn.setOnClickListener { webView.reload() }
         minBtn.setOnClickListener {
             isMinimized = !isMinimized
