@@ -20,10 +20,23 @@ jobs:
 
       - name: Setup Android SDK
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          set -e
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
           mkdir -p "$SDK_ROOT"
-          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses
-          sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdlinetools.zip
+            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+            unzip -q /tmp/cmdlinetools.zip -d "$SDK_ROOT/cmdline-tools/temp"
+            mv "$SDK_ROOT/cmdline-tools/temp/cmdline-tools/"* "$SDK_ROOT/cmdline-tools/latest/"
+            rm -rf /tmp/cmdlinetools.zip "$SDK_ROOT/cmdline-tools/temp"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Generate Gradle Wrapper & Build Debug APK
         run: |
