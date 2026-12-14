@@ -1,43 +1,17 @@
 // ==UserScript==
 // @name         Mamy_social
 // @namespace    http://tampermonkey.net/
-// @version      3.9
-// @description  Mamy_social : IG (Abonnement) + TikTok (Abonnement & J'aime) + thème bleu gaming + solde temps réel (compatible WebView Android).
+// @version      4.0
+// @description  Mamy_social : navigation même fenêtre WebView (pr.social -> IG/TikTok -> retour pr.social/tasks + vérification).
 // @author       Vous & Gemini
 // @match        https://pr.social/tasks*
 // @match        https://www.instagram.com/*
 // @match        https://www.tiktok.com/*
-// @match        about:blank
-// @grant        GM_openInTab
-// @grant        GM_setValue
-// @grant        GM_getValue
-// @grant        GM_addValueChangeListener
-// @grant        window.close
 // @run-at       document-start
 // ==/UserScript==
 
 (function() {
     'use strict';
-
-    // ═══════════════════════════════════════════════════════════════
-    // SÉCURITÉ ANTI-ONGLET ABOUT:BLANK OUVERT PAR LE BOT
-    // ═══════════════════════════════════════════════════════════════
-    if (window.location.href === 'about:blank') {
-        let openedByBot = false;
-        try {
-            const lastOpen = typeof GM_getValue === 'function' ? GM_getValue('bot_social_opened_at', 0) : 0;
-            if (Date.now() - lastOpen < 20000) openedByBot = true;
-        } catch (e) {}
-
-        if (openedByBot || window.opener) {
-            try {
-                if (typeof GM_setValue === 'function') GM_setValue('bot_social_action_done', Date.now());
-            } catch (e) {}
-            try { window.close(); } catch (e) {}
-            setInterval(() => { try { window.close(); } catch (e) {} }, 300);
-        }
-        return;
-    }
 
     const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -46,8 +20,35 @@
     const safeSetLS = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
     const safeRemoveLS = (k) => { try { localStorage.removeItem(k); } catch (e) {} };
 
+    // Clés de relais entre pr.social et IG/TikTok dans la même session WebView
+    const RELAY_KEY = 'mamy_webview_relay_v4';
+    const TASKS_URL = 'https://pr.social/tasks';
+
+    function getRelayState() {
+        try {
+            const raw = safeGetLS(RELAY_KEY);
+            if (!raw) return null;
+            const data = JSON.parse(raw);
+            if (!data || !data.ts || Date.now() - data.ts > 180000) {
+                safeRemoveLS(RELAY_KEY);
+                return null;
+            }
+            return data;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function setRelayState(obj) {
+        safeSetLS(RELAY_KEY, JSON.stringify({ ...obj, ts: Date.now() }));
+    }
+
+    function clearRelayState() {
+        safeRemoveLS(RELAY_KEY);
+    }
+
     // ═══════════════════════════════════════════════════════════════
-    // PARTIE 1A : INSTAGRAM (FILTRE MÉDIA SÛR & ABONNEMENT FIABLE)
+    // PARTIE 1A : INSTAGRAM (MÊME FENÊTRE WEBVIEW -> RETOUR PR.SOCIAL)
     // ═══════════════════════════════════════════════════════════════
     if (window.location.hostname.includes('instagram.com')) {
         const BLOCKED_TAGS = new Set(['IMG', 'VIDEO', 'SOURCE', 'PICTURE']);
@@ -67,7 +68,6 @@
                 if (BLOCKED_TAGS.has(this.tagName) && HEAVY_MEDIA_ATTR.test(name)) return;
                 return origSetAttribute.call(this, name, value);
             };
-
             Object.defineProperty(HTMLImageElement.prototype, 'src', {
                 set() {}, get() { return ''; }, configurable: true
             });
@@ -85,19 +85,6 @@
                         return Promise.resolve(new Response('', { status: 204, statusText: 'No Content' }));
                     }
                     return origFetch.apply(this, arguments);
-                };
-            }
-
-            if (typeof XMLHttpRequest !== 'undefined') {
-                const origXhrOpen = XMLHttpRequest.prototype.open;
-                XMLHttpRequest.prototype.open = function(_method, url) {
-                    this._blockedHeavyMedia = isHeavyMediaUrl(url);
-                    return origXhrOpen.apply(this, arguments);
-                };
-                const origXhrSend = XMLHttpRequest.prototype.send;
-                XMLHttpRequest.prototype.send = function() {
-                    if (this._blockedHeavyMedia) return;
-                    return origXhrSend.apply(this, arguments);
                 };
             }
         } catch (e) {}
@@ -123,23 +110,21 @@
         injectIgCss();
         document.addEventListener('DOMContentLoaded', injectIgCss, { once: true });
 
-        let igTabClosed = false;
+        let igReturning = false;
 
-        function closeInstagramTab() {
-            if (igTabClosed) return;
-            igTabClosed = true;
+        function returnFromInstagram(status) {
+            if (igReturning) return;
+            igReturning = true;
 
-            try {
-                if (typeof GM_setValue === 'function') GM_setValue('bot_social_action_done', Date.now());
-            } catch (e) {}
+            const relay = getRelayState();
+            const returnUrl = (relay && relay.returnUrl) ? relay.returnUrl : TASKS_URL;
+            if (relay) {
+                setRelayState({ ...relay, step: 'VERIFY_PENDING', socialStatus: status });
+            }
 
             try { window.close(); } catch (e) {}
-
-            let retries = 0;
-            const closeTimer = setInterval(() => {
-                retries++;
-                try { window.close(); } catch (e) {}
-                if (retries >= 12) clearInterval(closeTimer);
+            setTimeout(() => {
+                window.location.replace(returnUrl);
             }, 250);
         }
 
@@ -155,23 +140,23 @@
             try { el.click(); } catch (e) {}
         }
 
-        const isFollowedText = (str) => /^(abonné\(e\)|abonnée|abonné|following|requested|demandé)$/i.test((str || '').trim());
+        const isFollowedText = (str) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé)$/i.test((str || '').trim());
         const isFollowText = (str) => /^(suivre|follow|s'abonner)$/i.test((str || '').trim());
 
         function isAlreadyFollowedOrUnavailable() {
-            const btns = document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"]');
+            const btns = document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"], section button, section div[role="button"]');
             for (const b of btns) {
                 if (!b.closest('[role="dialog"]') && isFollowedText(fastText(b))) return 'ALREADY_FOLLOWED';
             }
             const txt = fastText(document.body).toLowerCase();
-            if (/cette page n’est malheureusement pas disponible|sorry, this page isn't available|se connecter à instagram|log in to instagram/i.test(txt)) {
+            if (/cette page n’est malheureusement pas disponible|cette page n'est malheureusement pas disponible|sorry, this page isn't available|se connecter à instagram|log in to instagram/i.test(txt)) {
                 return 'UNAVAILABLE';
             }
             return null;
         }
 
         function findFollowTarget() {
-            const candidates = document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"]');
+            const candidates = document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"], section button, section div[role="button"]');
             for (const el of candidates) {
                 if (el.closest('[role="dialog"]')) continue;
                 const rawText = fastText(el).trim();
@@ -182,7 +167,7 @@
             return null;
         }
 
-        async function waitForFollowButton(maxMs = 6000) {
+        async function waitForFollowButton(maxMs = 8000) {
             const start = Date.now();
             while (Date.now() - start < maxMs) {
                 const btn = findFollowTarget();
@@ -193,13 +178,13 @@
             return null;
         }
 
-        async function waitUntilFollowedConfirmed(btn, maxMs = 4500) {
+        async function waitUntilFollowedConfirmed(btn, maxMs = 5500) {
             const start = Date.now();
             let stableHits = 0;
             while (Date.now() - start < maxMs) {
                 const btnTxt = fastText(btn).trim();
                 const btnConfirmed = isFollowedText(btnTxt);
-                const anyFollowed = [...document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"]')]
+                const anyFollowed = [...document.querySelectorAll('main button, main div[role="button"], header button, header div[role="button"], section button, section div[role="button"]')]
                     .some(el => !el.closest('[role="dialog"]') && isFollowedText(fastText(el)));
                 const stillFollowBtn = findFollowTarget();
 
@@ -215,25 +200,30 @@
         }
 
         async function processInstagram() {
-            injectIgCss();
-            await sleep(randInt(800, 1300));
+            const relay = getRelayState();
+            // N'automatise Instagram que si le bot a lancé la navigation
+            if (!relay || relay.step !== 'SOCIAL_OPENED') return;
 
-            const followBtn = await waitForFollowButton(6000);
+            injectIgCss();
+            await sleep(randInt(1000, 1500));
+
+            const followBtn = await waitForFollowButton(8000);
             if (followBtn === 'SKIP') {
-                await sleep(randInt(300, 500));
-                closeInstagramTab();
+                await sleep(randInt(400, 600));
+                returnFromInstagram('SKIPPED');
                 return;
             }
             if (followBtn) {
-                await sleep(randInt(400, 750));
+                await sleep(randInt(450, 750));
                 triggerFollowClick(followBtn);
-                const confirmed = await waitUntilFollowedConfirmed(followBtn, 4500);
-                await sleep(confirmed ? randInt(1200, 1800) : randInt(1800, 2500));
-                closeInstagramTab();
+                const confirmed = await waitUntilFollowedConfirmed(followBtn, 5500);
+                await sleep(confirmed ? randInt(1200, 1800) : randInt(2000, 2600));
+                returnFromInstagram(confirmed ? 'CONFIRMED' : 'CLICKED');
                 return;
             }
-            await sleep(randInt(400, 700));
-            closeInstagramTab();
+
+            await sleep(randInt(500, 800));
+            returnFromInstagram('NOT_FOUND');
         }
 
         if (document.readyState === 'complete' || document.readyState === 'interactive') {
@@ -245,69 +235,9 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PARTIE 1B : TIKTOK (FILTRE VIDÉO + ABONNEMENT & J'AIME + FERMETURE)
+    // PARTIE 1B : TIKTOK (MÊME FENÊTRE WEBVIEW -> RETOUR PR.SOCIAL)
     // ═══════════════════════════════════════════════════════════════
     if (window.location.hostname.includes('tiktok.com')) {
-        const BLOCKED_TAGS = new Set(['VIDEO', 'SOURCE']);
-        const HEAVY_MEDIA_ATTR = /^(src|srcset|poster|data-src)$/i;
-
-        const isHeavyTikTokMediaUrl = (u) => {
-            if (!u) return false;
-            const s = String(u);
-            if (/\/api\/|\/aweme\/v1\/|\/passport\/|\/node\//i.test(s)) return false;
-            return /^blob:/i.test(s)
-                || /\.(mp4|webm|m4v|mov|avi|mkv|mp3|wav|ogg|m3u8|mpd)(\?|$)/i.test(s)
-                || /(tiktokcdn\.com|tiktokv\.com\/video|ibytedtos\.com\/obj\/.*video)/i.test(s);
-        };
-
-        try {
-            const origSetAttribute = Element.prototype.setAttribute;
-            Element.prototype.setAttribute = function(name, value) {
-                if (BLOCKED_TAGS.has(this.tagName) && HEAVY_MEDIA_ATTR.test(name)) return;
-                if (this.tagName === 'LINK' && /^(href|rel)$/i.test(name) && isHeavyTikTokMediaUrl(value)) return;
-                return origSetAttribute.call(this, name, value);
-            };
-
-            Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-                set() {}, get() { return ''; }, configurable: true
-            });
-            HTMLMediaElement.prototype.play = () => Promise.resolve();
-            HTMLMediaElement.prototype.load = () => {};
-
-            const origAppendChild = Node.prototype.appendChild;
-            Node.prototype.appendChild = function(child) {
-                if (child && child.nodeType === 1 && BLOCKED_TAGS.has(child.tagName)) return child;
-                return origAppendChild.call(this, child);
-            };
-            const origInsertBefore = Node.prototype.insertBefore;
-            Node.prototype.insertBefore = function(newNode, refNode) {
-                if (newNode && newNode.nodeType === 1 && BLOCKED_TAGS.has(newNode.tagName)) return newNode;
-                return origInsertBefore.call(this, newNode, refNode);
-            };
-
-            if (typeof window.fetch === 'function') {
-                const origFetch = window.fetch;
-                window.fetch = function(input) {
-                    const url = typeof input === 'string' ? input : (input && input.url);
-                    if (isHeavyTikTokMediaUrl(url)) {
-                        return Promise.resolve(new Response('', { status: 204, statusText: 'No Content' }));
-                    }
-                    return origFetch.apply(this, arguments);
-                };
-            }
-
-            const origXhrOpen = XMLHttpRequest.prototype.open;
-            XMLHttpRequest.prototype.open = function(_method, url) {
-                this._blockedHeavyMedia = isHeavyTikTokMediaUrl(url);
-                return origXhrOpen.apply(this, arguments);
-            };
-            const origXhrSend = XMLHttpRequest.prototype.send;
-            XMLHttpRequest.prototype.send = function() {
-                if (this._blockedHeavyMedia) return;
-                return origXhrSend.apply(this, arguments);
-            };
-        } catch (e) {}
-
         function injectTikTokCss() {
             if (document.getElementById('bot-tt-block-css')) return;
             const root = document.head || document.documentElement;
@@ -328,24 +258,23 @@
         injectTikTokCss();
         document.addEventListener('DOMContentLoaded', injectTikTokCss, { once: true });
 
-        let ttTabClosed = false;
+        let ttReturning = false;
 
-        function closeTikTokTab() {
-            if (ttTabClosed) return;
-            ttTabClosed = true;
-            try {
-                if (typeof GM_setValue === 'function') GM_setValue('bot_social_action_done', Date.now());
-            } catch (e) {}
+        function returnFromTikTok(status) {
+            if (ttReturning) return;
+            ttReturning = true;
+
+            const relay = getRelayState();
+            const returnUrl = (relay && relay.returnUrl) ? relay.returnUrl : TASKS_URL;
+            if (relay) {
+                setRelayState({ ...relay, step: 'VERIFY_PENDING', socialStatus: status });
+            }
 
             try { window.close(); } catch (e) {}
-
-            let retries = 0;
-            const closeTimer = setInterval(() => {
-                retries++;
-                try { window.close(); } catch (e) {}
-                if (retries >= 12) clearInterval(closeTimer);
+            setTimeout(() => {
+                window.location.replace(returnUrl);
             }, 250);
-        }
+            }
 
         function triggerTikTokClick(el) {
             if (!el) return;
@@ -359,11 +288,8 @@
             });
         }
 
-        function getRequestedTikTokAction() {
-            try {
-                const taskType = typeof GM_getValue === 'function' ? GM_getValue('bot_tt_task_type', '') : '';
-                if (taskType === 'LIKE' || taskType === 'FOLLOW') return taskType;
-            } catch (e) {}
+        function getRequestedTikTokAction(relay) {
+            if (relay && (relay.action === 'LIKE' || relay.action === 'FOLLOW')) return relay.action;
             return /\/video\/|\/photo\//i.test(window.location.pathname) ? 'LIKE' : 'FOLLOW';
         }
 
@@ -371,7 +297,6 @@
         const isTtFollowText = (str) => /^(s'abonner|suivre|follow|follow back|s'abonner en retour)$/i.test((str || '').trim());
 
         function isTikTokUnavailable() {
-            
             const txt = fastText(document.body).toLowerCase();
             return /compte introuvable|couldn't find this account|vidéo actuellement indisponible|video currently unavailable|page non disponible|page not available/i.test(txt);
         }
@@ -447,7 +372,7 @@
             return null;
         }
 
-        async function waitForTikTokTarget(actionType, maxMs = 5500) {
+        async function waitForTikTokTarget(actionType, maxMs = 6500) {
             const start = Date.now();
             while (Date.now() - start < maxMs) {
                 if (isTikTokUnavailable()) return 'SKIP';
@@ -459,7 +384,7 @@
             return null;
         }
 
-        async function waitUntilTikTokConfirmed(actionType, btn, maxMs = 3500) {
+        async function waitUntilTikTokConfirmed(actionType, btn, maxMs = 4000) {
             const start = Date.now();
             let stableHits = 0;
             while (Date.now() - start < maxMs) {
@@ -481,27 +406,30 @@
         }
 
         async function processTikTok() {
-            injectTikTokCss();
-            const actionType = getRequestedTikTokAction();
-            await sleep(randInt(700, 1100));
+            const relay = getRelayState();
+            if (!relay || relay.step !== 'SOCIAL_OPENED') return;
 
-            const targetBtn = await waitForTikTokTarget(actionType, 5500);
+            injectTikTokCss();
+            const actionType = getRequestedTikTokAction(relay);
+            await sleep(randInt(900, 1300));
+
+            const targetBtn = await waitForTikTokTarget(actionType, 6500);
             if (targetBtn === 'SKIP') {
-                await sleep(randInt(250, 450));
-                closeTikTokTab();
+                await sleep(randInt(300, 500));
+                returnFromTikTok('SKIPPED');
                 return;
             }
             if (targetBtn) {
-                await sleep(randInt(350, 650));
+                await sleep(randInt(400, 700));
                 triggerTikTokClick(targetBtn);
-                await waitUntilTikTokConfirmed(actionType, targetBtn, 3500);
-                await sleep(randInt(800, 1200));
-                closeTikTokTab();
+                const confirmed = await waitUntilTikTokConfirmed(actionType, targetBtn, 4000);
+                await sleep(randInt(1000, 1500));
+                returnFromTikTok(confirmed ? 'CONFIRMED' : 'CLICKED');
                 return;
             }
 
-            await sleep(randInt(350, 600));
-            closeTikTokTab();
+            await sleep(randInt(400, 650));
+            returnFromTikTok('NOT_FOUND');
         }
 
         if (document.readyState === 'complete' || document.readyState === 'interactive') {
@@ -513,57 +441,45 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PARTIE 2 : Mamy_social (IG + TIKTOK / ACTIONS 3s / PAUSE 5m)
+    // PARTIE 2 : Mamy_social (PR.SOCIAL + REPRISE AUTO APRÈS RETOUR)
     // ═══════════════════════════════════════════════════════════════
     if (window.location.hostname.includes('pr.social')) {
 
-        const START_DELAY_MS        = 3000;
-        const OPEN_SUB_DELAY_MS     = 3000;
-        const CLICK_START_DELAY_MS  = 3000;
-        const FETCH_LINK_DELAY_MS   = 3000;
-        const EXTERNAL_ACTION_MS    = 11000;
-        const CLICK_VERIFY_DELAY_MS = 3000;
+        const START_DELAY_MS        = 2500;
+        const OPEN_SUB_DELAY_MS     = 2500;
+        const CLICK_START_DELAY_MS  = 2500;
+        const FETCH_LINK_DELAY_MS   = 2500;
+        const CLICK_VERIFY_DELAY_MS = 2500;
 
         const BATCH_TASKS_LIMIT     = 10;
         const BATCH_PAUSE_MS        = 300000;
 
-        const VERIFY_WAIT_MIN       = 3000;
-        const VERIFY_WAIT_MAX       = 3000;
-        const FULL_PLACES_WAIT_MIN  = 2800;
-        const FULL_PLACES_WAIT_MAX  = 3200;
-        const STEP_MIN              = 2800;
-        const STEP_MAX              = 3200;
-        const STEP_WATCHDOG_MS      = 240000;
+        const VERIFY_WAIT_MIN       = 2800;
+        const VERIFY_WAIT_MAX       = 3200;
+        const FULL_PLACES_WAIT_MIN  = 2500;
+        const FULL_PLACES_WAIT_MAX  = 3000;
+        const STEP_MIN              = 2500;
+        const STEP_MAX              = 3000;
         const FAILED_TTL_MS         = 86400000;
         const MAX_EMPTY_CHECKS      = 3;
-
-        ['botTurbo', 'botAutoRestart', 'botAutoRestartPaused'].forEach(k => safeRemoveLS(k));
 
         let isRunning = false;
         let isPaused = false;
         let runSessionId = 0;
         let currentStepDetail = "En attente de démarrage";
 
-        let tasksDone = 0;
+        let tasksDone = parseInt(safeGetLS('botTasksDoneTotal', '0'), 10) || 0;
         let currentBalance = 0;
         let failedTasks = {};
-        let reusableSocialTab = null;
-        let lastSocialActionDoneAt = 0;
-
-        const isActiveSession = (sid) => isRunning && sid === runSessionId;
 
         try {
-            if (typeof GM_addValueChangeListener === 'function') {
-                GM_addValueChangeListener('bot_social_action_done', (_name, _oldVal, newVal) => {
-                    if (!isRunning) return;
-                    if (typeof newVal === 'number' && newVal > lastSocialActionDoneAt) {
-                        lastSocialActionDoneAt = newVal;
-                        parkOrCloseSocialTab(false);
-                        setTimeout(() => { if (isRunning) parkOrCloseSocialTab(false); }, 300);
-                    }
-                });
-            }
-        } catch (e) {}
+            const rawFailed = safeGetLS('failedTasks');
+            if (rawFailed) failedTasks = JSON.parse(rawFailed) || {};
+        } catch (e) {
+            failedTasks = {};
+        }
+
+        const isActiveSession = (sid) => isRunning && sid === runSessionId;
 
         function detectSupportedTaskType(rawTxt) {
             const txt = (rawTxt || '').toLowerCase();
@@ -581,52 +497,6 @@
             return null;
         }
 
-        function openOrReuseSocialTab(url) {
-            if (reusableSocialTab && !reusableSocialTab.closed) {
-                try {
-                    reusableSocialTab.location.replace(url);
-                    try { window.focus(); } catch (e) {}
-                    return reusableSocialTab;
-                } catch (e) {
-                    try { reusableSocialTab.close(); } catch (_err) {}
-                    reusableSocialTab = null;
-                }
-            }
-            try {
-                if (typeof GM_openInTab === 'function') {
-                    reusableSocialTab = GM_openInTab(url, { active: false, insert: true, setParent: true });
-                } else {
-                    reusableSocialTab = window.open(url, '_blank');
-                }
-            } catch (e) {
-                try {
-                    reusableSocialTab = window.open(url, '_blank');
-                } catch (_err) {
-                    reusableSocialTab = null;
-                }
-            }
-            try { window.focus(); } catch (e) {}
-            return reusableSocialTab;
-        }
-
-        function parkOrCloseSocialTab(forceClose) {
-            try { window.focus(); } catch (e) {}
-            if (!reusableSocialTab) return;
-            if (reusableSocialTab.closed) {
-                reusableSocialTab = null;
-                return;
-            }
-            if (forceClose) {
-                const ref = reusableSocialTab;
-                reusableSocialTab = null;
-                try { ref.close(); } catch (e) {}
-                return;
-            }
-            try {
-                reusableSocialTab.location.replace('about:blank');
-            } catch (e) {}
-        }
-
         function readBalance() {
             const bodyTxt = fastText(document.body);
             const match = bodyTxt.match(/Aujourd['’']hui\s*\$?([\d.]+)/i) || bodyTxt.match(/\$([\d.]+)/);
@@ -642,25 +512,14 @@
         function clearBlacklistAndStats() {
             tasksDone = 0;
             failedTasks = {};
+            clearRelayState();
             safeRemoveLS('failedTasks');
+            safeRemoveLS('botAutoResumeRunning');
             saveStats();
             currentBalance = readBalance();
             currentStepDetail = isRunning ? "Compteur & liste noire réinitialisés" : "En attente de démarrage";
             if (window.updateHUD) window.updateHUD();
         }
-
-        function resetBotDisplayOnOpen() {
-            tasksDone = 0;
-            failedTasks = {};
-            currentStepDetail = "En attente de démarrage";
-
-            ['botTasksDoneTotal', 'botTasksFailedTotal', 'botVerifiedGainTotal', 'botBalanceHistory', 'failedTasks']
-                .forEach(k => safeRemoveLS(k));
-
-            currentBalance = readBalance();
-        }
-
-        resetBotDisplayOnOpen();
 
         const verifyWait = () => randInt(VERIFY_WAIT_MIN, VERIFY_WAIT_MAX);
         const fullPlacesWait = () => randInt(FULL_PLACES_WAIT_MIN, FULL_PLACES_WAIT_MAX);
@@ -731,7 +590,7 @@
             const endAt = Date.now() + initialMs;
             while (Date.now() < endAt && isActiveSession(sid)) {
                 if (isPaused) {
-                    setStep("PAUSE", "En pause (actualisation auto désactivée)");
+                    setStep("PAUSE", "En pause");
                     await sleep(1000);
                     continue;
                 }
@@ -741,7 +600,7 @@
                 const mins = Math.floor(remSec / 60);
                 const secs = remSec % 60;
                 const label = mins > 0 ? `${mins}m${secs}s` : `${secs}s`;
-                setStep(`Quota ${label}`, `Limite horaire ${label} · Sans auto-refresh`);
+                setStep(`Quota ${label}`, `Limite horaire ${label}`);
                 await sleep(1000);
             }
         }
@@ -770,7 +629,7 @@
             while (Date.now() - start < maxMs && isActiveSession(sid)) {
                 const scope = getActiveModalScope();
                 if (scope) return scope;
-                await sleep(400);
+                await sleep(350);
             }
             return null;
         }
@@ -828,7 +687,7 @@
 
         async function cancelTaskAndConfirm(sid) {
             if (!hasScreenshotRequirement()) return false;
-            setStep("Annuler 3s", "Capture d'écran requise -> Annuler dans 3s");
+            setStep("Annuler", "Capture requise -> Annulation");
             await sleep(stepWait());
             if (!isActiveSession(sid)) return true;
             if (!clickCancelTaskLink()) {
@@ -836,16 +695,16 @@
                 await sleep(stepWait());
                 return true;
             }
-            
             const confirmDeadline = Date.now() + 3000;
             while (Date.now() < confirmDeadline && isActiveSession(sid)) {
                 await sleep(400);
                 if (clickConfirmCancelButton()) {
-                    setStep("Confirmé 3s", "Clic Annuler effectué -> retour dans 3s");
                     await sleep(stepWait());
                     return true;
                 }
             }
+            
+        
             closeModalWithX();
             await sleep(stepWait());
             return true;
@@ -854,11 +713,6 @@
         function isSupportedModalOpen() {
             const scope = getActiveModalScope();
             if (!scope) return false;
-            for (const el of scope.querySelectorAll('h1, h2, h3, h4, div, span')) {
-                if (el.closest('#hud-panel')) continue;
-                const t = fastText(el).replace(/\s+/g, ' ').trim();
-                if (/^(?:(?:abonnement|s'abonner)\s+sur\s+(?:instagram|tiktok)|j['’']aime\s+sur\s+tiktok)$/i.test(t)) return true;
-            }
             const fullTxt = fastText(scope).toLowerCase();
             return Boolean(detectSupportedTaskType(fullTxt));
         }
@@ -879,7 +733,7 @@
         async function handleReturnToListViaX(sid) {
             if (await cancelTaskAndConfirm(sid)) return true;
             if (!isPlacesFull() && !isTaskInVerificationState()) return false;
-            setStep("Fermer X 3s", "Places pleines / Vérif -> fermeture dans 3s");
+            setStep("Fermer X", "Places pleines / Vérif -> retour liste");
             await sleep(stepWait());
             if (!isActiveSession(sid)) return true;
             closeModalWithX();
@@ -900,15 +754,9 @@
                 if (hasScreenshotRequirement() || isPlacesFull()) return null;
                 const link = findSocialActionLink();
                 if (link && link.href) return link;
-                await sleep(400);
+                await sleep(350);
             }
             return null;
-        }
-
-        function cleanDOM() {
-            document.querySelectorAll('div[class*="modal"]').forEach(m => {
-                if (!m.closest('#hud-panel') && (m.style.display === 'none' || m.getAttribute('aria-hidden') === 'true')) m.remove();
-            });
         }
 
         const getTaskScope = () => document.querySelector('#app, main, [class*="tasks"]') || document.body;
@@ -922,59 +770,17 @@
 
         async function countdownWait(totalMs, badgePrefix, sentencePrefix, sid) {
             const endAt = Date.now() + totalMs;
-            let tick = 0;
             while (Date.now() < endAt && isActiveSession(sid)) {
                 if (isPaused) {
-                    setStep("PAUSE", "En pause (actualisation auto désactivée)");
+                    setStep("PAUSE", "En pause");
                     await sleep(1000);
                     continue;
                 }
-                if (tick % 3 === 0) {
-                    const limitMs = detectHourlyLimitBan();
-                    if (limitMs) {
-                        await waitOutHourlyLimit(limitMs, sid);
-                        return;
-                    }
-                }
-                tick++;
                 const remMs = Math.max(0, endAt - Date.now());
                 const shortLabel = formatRemainingLabel(remMs);
-                const preciseSec = remMs >= 10000 ? shortLabel : `${Math.ceil(remMs / 1000)}s`;
-                setStep(`${badgePrefix} ${shortLabel}`, `${sentencePrefix} : ${preciseSec}`);
-                await sleep(Math.min(1000, Math.max(250, remMs)));
+                setStep(`${badgePrefix} ${shortLabel}`, `${sentencePrefix} : ${shortLabel}`);
+                await sleep(Math.min(800, Math.max(200, remMs)));
             }
-        }
-
-        async function waitSocialActionOrTimeout(totalMs, openedAtTs, actionLabel, sid) {
-            const endAt = Date.now() + totalMs;
-            let tick = 0;
-            while (Date.now() < endAt && isActiveSession(sid)) {
-                if (lastSocialActionDoneAt >= openedAtTs) {
-                    parkOrCloseSocialTab(false);
-                    await sleep(400);
-                    return;
-                }
-                if (isPaused) {
-                    setStep("PAUSE", "En pause (actualisation auto désactivée)");
-                    await sleep(1000);
-                    continue;
-                }
-                if (tick % 3 === 0) {
-                    const limitMs = detectHourlyLimitBan();
-                    if (limitMs) {
-                        parkOrCloseSocialTab(false);
-                        await waitOutHourlyLimit(limitMs, sid);
-                        return;
-                    }
-                }
-                tick++;
-                const remMs = Math.max(0, endAt - Date.now());
-                const shortLabel = formatRemainingLabel(remMs);
-                const preciseSec = remMs >= 10000 ? shortLabel : `${Math.ceil(remMs / 1000)}s`;
-                setStep(`${actionLabel} ${shortLabel}`, `${actionLabel} en cours : ${preciseSec}`);
-                await sleep(Math.min(1000, Math.max(250, remMs)));
-            }
-            parkOrCloseSocialTab(false);
         }
 
         function getCountdownMs(el) {
@@ -1006,23 +812,14 @@
 
         async function syncStartButtonAndClick(maxWaitMs, sid) {
             const startTime = Date.now();
-            let modalDetected = false;
-
             while (Date.now() - startTime < maxWaitMs && isActiveSession(sid)) {
-                if (isPaused) {
-                    setStep("PAUSE", "En pause (actualisation auto désactivée)");
-                    await sleep(1000);
-                    continue;
-                }
                 if (hasScreenshotRequirement()) return 'SCREENSHOT';
                 if (isPlacesFull()) return 'FULL';
 
                 const activeScope = getActiveModalScope();
                 if (activeScope) {
-                    modalDetected = true;
                     const txt = fastText(activeScope).toLowerCase();
                     if ((txt.includes('abonnement sur') || txt.includes("s'abonner sur") || txt.includes("j'aime sur")) && !isSupportedModalOpen()) {
-                        setStep("Mauvaise tâche", "Tâche non supportée -> Fermeture X");
                         closeModalWithX();
                         return 'WRONG_TASK';
                     }
@@ -1040,21 +837,14 @@
                         continue;
                     }
                     if (!isElementDisabled(startBtn) && /commencer|start/i.test(txt)) {
-                        if (CLICK_START_DELAY_MS > 0) await countdownWait(CLICK_START_DELAY_MS, "Commencer", "Clic Commencer dans", sid);
+                        await countdownWait(CLICK_START_DELAY_MS, "Commencer", "Clic Commencer dans", sid);
                         if (!isActiveSession(sid)) return false;
-                        if (hasScreenshotRequirement()) return 'SCREENSHOT';
-                        if (getActiveModalScope() && !isSupportedModalOpen()) {
-                            closeModalWithX();
-                            return 'WRONG_TASK';
-                        }
                         startBtn.click();
                         return 'CLICKED';
                     }
                 }
-
-                const elapsedSec = Math.round((Date.now() - startTime) / 1000);
-                setStep("Sync Start", modalDetected ? `Attente bouton Commencer (${elapsedSec}s)` : `Ouverture modale tâche (${elapsedSec}s)`);
-                await sleep(450);
+                setStep("Sync", "Attente bouton Commencer...");
+                await sleep(400);
             }
             return false;
         }
@@ -1064,11 +854,6 @@
             return scope.querySelector('button[data-go="apicheck"]')
                 || document.querySelector('button[data-go="apicheck"]')
                 || [...scope.querySelectorAll('button')].find(b => !b.closest('#hud-panel') && isElementVisible(b) && /vérifier|revérifi|verify/i.test(fastText(b).trim()));
-        }
-
-        function hasTooFastWarning() {
-            const scope = getActiveModalScope() || document.body;
-            return /un peu trop vite|patienter quelques secondes|too fast/i.test(fastText(scope).toLowerCase());
         }
 
         async function clickVerifyWhenReady(maxWaitMs, sid) {
@@ -1084,22 +869,89 @@
                         continue;
                     }
                     if (!isElementDisabled(btn)) {
-                        await countdownWait(CLICK_VERIFY_DELAY_MS, "Vérif 3s", "Clic Vérifier dans", sid);
+                        await countdownWait(CLICK_VERIFY_DELAY_MS, "Vérif", "Clic Vérifier dans", sid);
                         if (!isActiveSession(sid)) return false;
-                        if (hasScreenshotRequirement()) return 'SCREENSHOT';
                         btn.click();
                         return true;
                     }
                 }
-                setStep("Vérif 3s...", "Attente bouton Vérifier");
-                await sleep(450);
+                setStep("Vérif", "Recherche bouton Vérifier...");
+                await sleep(400);
             }
             return false;
         }
 
+        async function completePendingVerificationAfterReturn(relay, sid) {
+            clearRelayState();
+            const currentTaskName = relay.taskId || 'task';
+            const balanceBeforeTask = typeof relay.balanceBefore === 'number' ? relay.balanceBefore : readBalance();
+            const taskLabel = relay.label || 'Tâche';
+
+            setStep("Retour IG", `Retour de ${taskLabel} -> ouverture tâche`);
+            await sleep(1500);
+            if (!isActiveSession(sid)) return;
+
+            // Si la modale n'est pas déjà ouverte, rouvrir la tâche "En cours / Continuer"
+            if (!getActiveModalScope()) {
+                const rows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a')].filter(el => !el.closest('#hud-panel'));
+                const continueRow = rows.find(el => {
+                    const t = fastText(el).toLowerCase();
+                    return (t.includes('en cours') || t.includes('continuer')) && Boolean(detectSupportedTaskType(t));
+                });
+                if (continueRow) {
+                    continueRow.click();
+                    await waitForModalScope(3500, sid);
+                }
+            }
+
+            let verifyClicked = await clickVerifyWhenReady(4500, sid);
+            if (!isActiveSession(sid)) return;
+
+            let validated = false;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (!verifyClicked || !isActiveSession(sid)) break;
+                for (let i = 0; i < 5; i++) {
+                    await sleep(450);
+                    if (isTaskInVerificationState() || readBalance() > balanceBeforeTask) {
+                        validated = true;
+                        break;
+                    }
+                }
+                if (validated) break;
+                const btnAfter = findVerifyButton();
+                if (btnAfter) {
+                    await countdownWait(verifyWait(), "Revérif", "Nouvelle vérification dans", sid);
+                    verifyClicked = await clickVerifyWhenReady(3500, sid);
+                }
+            }
+
+            const inVerif = isTaskInVerificationState();
+            const gainedNow = syncVerifiedTaskAndBalance(balanceBeforeTask, inVerif);
+            const taskApproved = gainedNow || inVerif || validated;
+            if (!taskApproved) {
+                markTaskAsFailed(currentTaskName);
+            }
+
+            setStep("Fermer X", "Fermeture modale -> tâche suivante");
+            await countdownWait(stepWait(), "Fermer", "Retour liste dans", sid);
+            if (!isActiveSession(sid)) return;
+            closeModalWithX();
+
+            if (taskApproved && tasksDone > 0 && tasksDone % BATCH_TASKS_LIMIT === 0) {
+                await countdownWait(BATCH_PAUSE_MS, "Pause 5m", `${tasksDone} tâches · Pause 5m`, sid);
+            }
+        }
+
         async function runBotLoop(sid) {
             if (currentBalance === 0) currentBalance = readBalance();
-            await countdownWait(START_DELAY_MS, "Démarrage", "En attente de démarrage", sid);
+
+            // Si le script revient tout juste d'Instagram/TikTok dans la même session WebView
+            const pendingRelay = getRelayState();
+            if (pendingRelay && pendingRelay.step === 'VERIFY_PENDING') {
+                await completePendingVerificationAfterReturn(pendingRelay, sid);
+            } else {
+                await countdownWait(START_DELAY_MS, "Démarrage", "Démarrage dans", sid);
+            }
             if (!isActiveSession(sid)) return;
 
             let waitingCount = 0;
@@ -1107,13 +959,12 @@
             while (isActiveSession(sid)) {
                 try {
                     ensureHUD();
-                    const cycleStartedAt = Date.now();
                     const balanceBeforeTask = readBalance();
                     if (balanceBeforeTask > currentBalance) currentBalance = balanceBeforeTask;
                     if (window.updateHUD) window.updateHUD();
 
                     if (isPaused) {
-                        setStep("PAUSE", "En pause (actualisation auto désactivée)");
+                        setStep("PAUSE", "En pause");
                         await sleep(1000);
                         continue;
                     }
@@ -1121,11 +972,9 @@
                     if (fastText(document.body).includes('Se connecter')) {
                         isRunning = false;
                         isPaused = false;
+                        safeRemoveLS('botAutoResumeRunning');
                         setStep("EXPIRÉ", "Session expirée");
-                        const b = document.getElementById('hud-btn');
-                        const p = document.getElementById('hud-pause-btn');
-                        if (b) { b.textContent = '▶ START'; b.classList.remove('running'); }
-                        if (p) p.style.display = 'none';
+                        window.updateHUD();
                         return;
                     }
 
@@ -1140,12 +989,10 @@
                         continue;
                     }
 
-                    setStep("Tri 3s", "Recherche IG / TikTok dans 3s");
-                    await countdownWait(stepWait(), "Tri IG/TT", "Recherche tâches IG & TikTok dans", sid);
+                    await countdownWait(stepWait(), "Recherche", "Recherche tâches IG/TikTok dans", sid);
                     if (!isActiveSession(sid)) return;
 
                     const allRows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a')].filter(el => !el.closest('#hud-panel'));
-
                     const validTasksList = [];
                     let resumeTaskObj = null;
 
@@ -1174,29 +1021,16 @@
 
                     if (!resumeTaskObj && validTasksList.length === 0) {
                         waitingCount++;
-                        await countdownWait(stepWait(), `Att ${waitingCount}/${MAX_EMPTY_CHECKS}`, `Aucune tâche IG/TT (${waitingCount}/${MAX_EMPTY_CHECKS})`, sid);
+                        await countdownWait(stepWait(), `Att ${waitingCount}/${MAX_EMPTY_CHECKS}`, `Aucune tâche (${waitingCount}/${MAX_EMPTY_CHECKS})`, sid);
                         continue;
                     }
 
                     waitingCount = 0;
-                    let selectedTask = null;
-                    const isProcessingContinue = Boolean(resumeTaskObj);
+                    let selectedTask = resumeTaskObj || validTasksList.sort((a, b) => b.places - a.places)[0];
 
-                    if (resumeTaskObj) {
-                        selectedTask = resumeTaskObj;
-                        await countdownWait(OPEN_SUB_DELAY_MS, "Reprise", `Ouverture ${selectedTask.meta.label} dans`, sid);
-                        if (!isActiveSession(sid)) return;
-                        selectedTask.element.click();
-                    } else {
-                        validTasksList.sort((a, b) => b.places - a.places);
-                        selectedTask = validTasksList[0];
-                        await countdownWait(OPEN_SUB_DELAY_MS, "Ouvrir", `Ouverture ${selectedTask.meta.label} dans`, sid);
-                        if (!isActiveSession(sid)) return;
-                        selectedTask.element.click();
-                    }
-
-                    const currentTaskName = selectedTask.taskId;
-                    const taskMeta = selectedTask.meta;
+                    await countdownWait(OPEN_SUB_DELAY_MS, "Ouvrir", `Ouverture ${selectedTask.meta.label} dans`, sid);
+                    if (!isActiveSession(sid)) return;
+                    selectedTask.element.click();
 
                     await waitForModalScope(3000, sid);
                     if (!isActiveSession(sid)) return;
@@ -1215,155 +1049,38 @@
                         continue;
                     }
                     if (startState === 'FULL' || startState === 'WRONG_TASK') {
-                        await countdownWait(fullPlacesWait(), "Fermer", "Fermeture tâche dans", sid);
-                        if (!isActiveSession(sid)) return;
                         closeModalWithX();
                         await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
                         continue;
                     }
                     if (startState === 'CLICKED') {
-                        await countdownWait(FETCH_LINK_DELAY_MS, "Lien", `Récupération lien ${taskMeta.platform} dans`, sid);
+                        await countdownWait(FETCH_LINK_DELAY_MS, "Lien", `Récupération lien ${selectedTask.meta.platform} dans`, sid);
                     }
 
+                    const actionLink = await waitForSocialLink(3500, sid);
                     if (!isActiveSession(sid)) return;
 
-                    if (await handleReturnToListViaX(sid)) {
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-
-                    const actionLink = await waitForSocialLink(3000, sid);
-                    if (!isActiveSession(sid)) return;
-
-                    if (await cancelTaskAndConfirm(sid)) {
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-                    if (isPlacesFull()) {
-                        await countdownWait(fullPlacesWait(), "Fermer", "Fermeture tâche dans", sid);
-                        if (!isActiveSession(sid)) return;
-                        closeModalWithX();
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-
-                    let socialTabOpened = false;
                     if (actionLink && actionLink.href) {
-                        setStep(`Onglet ${taskMeta.platform}`, `Traitement ${taskMeta.label}...`);
-                        const openedAtTs = Date.now();
-                        try {
-                            if (typeof GM_setValue === 'function') {
-                                GM_setValue('bot_social_opened_at', openedAtTs);
-                                GM_setValue('bot_tt_task_type', taskMeta.platform === 'TT' ? taskMeta.action : '');
-                            }
-                        } catch (e) {}
-                        const tabRef = openOrReuseSocialTab(actionLink.href);
-                        if (!tabRef) {
-                            try { actionLink.click(); } catch (e) {}
-                        }
-                        socialTabOpened = true;
-                        await waitSocialActionOrTimeout(EXTERNAL_ACTION_MS, openedAtTs, taskMeta.label, sid);
-                    }
-
-                    if (!isActiveSession(sid)) return;
-
-                    if (await handleReturnToListViaX(sid)) {
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-
-                    setStep("Vérif 3s", `Préparation vérification ${taskMeta.label} (3s)`);
-                    let verifyClicked = await clickVerifyWhenReady(3000, sid);
-                    if (!isActiveSession(sid)) return;
-
-                    if (verifyClicked === 'SCREENSHOT') {
-                        await cancelTaskAndConfirm(sid);
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-                    if (verifyClicked === 'FULL') {
-                        await countdownWait(fullPlacesWait(), "Fermer", "Fermeture tâche dans", sid);
-                        if (!isActiveSession(sid)) return;
-                        closeModalWithX();
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-
-                    let validated = false;
-                    let hardError = false;
-
-                    for (let attempt = 0; attempt < 2; attempt++) {
-                        if (!verifyClicked || !isActiveSession(sid)) break;
-
-                        for (let i = 0; i < 4; i++) {
-                            await sleep(450);
-                            if (!isActiveSession(sid)) break;
-                            if (hasScreenshotRequirement()) { verifyClicked = 'SCREENSHOT'; break; }
-                            if (isPlacesFull()) { verifyClicked = 'FULL'; break; }
-                            if (isTaskInVerificationState() || readBalance() > currentBalance) { validated = true; break; }
-                            const err = document.querySelector('[class*="error"], .toast');
-                            if (err && /erreur|échec|fail|annul|invalid|non détect/i.test(fastText(err))) { hardError = true; break; }
-                        }
-
-                        if (!isActiveSession(sid) || verifyClicked === 'SCREENSHOT' || verifyClicked === 'FULL' || validated || hardError) break;
-
-                        const btnAfter = findVerifyButton();
-                        const cdAfter = getCountdownMs(btnAfter);
-                        if (hasTooFastWarning() || cdAfter > 0 || (btnAfter && /revérifi|vérifier/i.test(fastText(btnAfter)))) {
-                            await countdownWait(Math.max(cdAfter, verifyWait()), "Revérif 3s", "Attente revérification dans", sid);
-                            verifyClicked = await clickVerifyWhenReady(3000, sid);
-                            if (verifyClicked === 'SCREENSHOT' || verifyClicked === 'FULL') break;
-                        } else {
-                            break;
-                        }
-                    }
-
-                    if (!isActiveSession(sid)) return;
-
-                    if (verifyClicked === 'SCREENSHOT') {
-                        await cancelTaskAndConfirm(sid);
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-                    if (verifyClicked === 'FULL') {
-                        await countdownWait(fullPlacesWait(), "Fermer", "Fermeture tâche dans", sid);
-                        if (!isActiveSession(sid)) return;
-                        closeModalWithX();
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
-                        continue;
-                    }
-
-                    const errorMsg = document.querySelector('[class*="error"], .toast');
-                    const isError = hardError
-                        || (!validated && errorMsg && /erreur|échec|fail|annul|invalid|non détect/i.test(fastText(errorMsg)))
-                        || (!verifyClicked && socialTabOpened && !isTaskInVerificationState());
-
-                    let taskApproved = false;
-                    if ((!socialTabOpened && !isProcessingContinue) || isError) {
-                        markTaskAsFailed(currentTaskName);
-                    } else {
-                        const inVerif = isTaskInVerificationState();
-                        const gainedNow = syncVerifiedTaskAndBalance(balanceBeforeTask, inVerif);
-                        taskApproved = gainedNow || inVerif;
-                        if (!taskApproved) {
-                            markTaskAsFailed(currentTaskName);
-                        }
-                    }
-
-                    setStep("Fermer X 3s", "Fermeture (X) dans 3s -> retour liste");
-                    await countdownWait(stepWait(), "Fermer X", "Fermeture (X) dans", sid);
-                    if (!isActiveSession(sid)) return;
-                    closeModalWithX();
-                    cleanDOM();
-
-                    if (Date.now() - cycleStartedAt > STEP_WATCHDOG_MS) {
-                        setStep("Reset", "Sécurité watchdog -> liste");
+                        setStep(`Vers ${selectedTask.meta.platform}`, `Ouverture ${selectedTask.meta.label} dans cette session...`);
+                        setRelayState({
+                            step: 'SOCIAL_OPENED',
+                            platform: selectedTask.meta.platform,
+                            action: selectedTask.meta.action,
+                            label: selectedTask.meta.label,
+                            taskId: selectedTask.taskId,
+                            balanceBefore: balanceBeforeTask,
+                            returnUrl: window.location.href
+                        });
+                        safeSetLS('botAutoResumeRunning', '1');
                         await sleep(500);
+                        // Navigation directe dans la même session WebView (comme le clic manuel)
+                        window.location.href = actionLink.href;
+                        return;
                     }
 
-                    if (taskApproved && tasksDone > 0 && tasksDone % BATCH_TASKS_LIMIT === 0) {
-                        await countdownWait(BATCH_PAUSE_MS, "Pause 5m", `${tasksDone} tâches approuvées · Pause 5m dans`, sid);
-                    }
+                    markTaskAsFailed(selectedTask.taskId);
+                    closeModalWithX();
+                    await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
                 } catch (err) {
                     setStep("Err JS", (err && err.message) ? `Erreur: ${err.message}` : "Erreur script");
                     await sleep(1500);
@@ -1374,8 +1091,6 @@
         // ═══════════════════════════════════════════════
         // INTERFACE (HUD) - Mamy_social (THÈME BLEU GAMING)
         // ═══════════════════════════════════════════════
-        let hudInitTimer = null;
-
         function buildUI() {
             if (!document.body || document.getElementById('hud-panel')) return;
 
@@ -1464,23 +1179,6 @@
 
             const header = document.getElementById('hud-drag-header');
             let isDragging = false, dragOffsetX = 0, dragOffsetY = 0;
-            const savedPos = safeGetLS('hudPosition');
-            if (savedPos) {
-                try {
-                    const pos = JSON.parse(savedPos);
-                    if (typeof pos.x === 'number' && typeof pos.y === 'number' &&
-                        pos.x >= 0 && pos.y >= 0 &&
-                        pos.x < window.innerWidth - 40 && pos.y < window.innerHeight - 40) {
-                        panel.classList.add('dragging');
-                        panel.style.left = pos.x + 'px';
-                        panel.style.top = pos.y + 'px';
-                    } else {
-                        safeRemoveLS('hudPosition');
-                    }
-                } catch (e) {
-                    safeRemoveLS('hudPosition');
-                }
-            }
 
             const startDrag = (x, y) => {
                 isDragging = true;
@@ -1516,45 +1214,30 @@
                 e.target.textContent = panel.classList.contains('minimized') ? '_' : '□';
             });
 
-            const lastHudCache = {};
-            function setTextCached(id, nextVal) {
-                if (lastHudCache[id] === nextVal) return;
-                lastHudCache[id] = nextVal;
-                const el = document.getElementById(id);
-                if (el) el.textContent = nextVal;
-            }
-
             window.updateHUD = function() {
                 if (!document.getElementById('hud-panel')) {
                     buildUI();
                     return;
                 }
                 const domBal = readBalance();
-                if (Number.isFinite(domBal) && domBal >= 0) {
-                    currentBalance = domBal;
-                }
+                if (Number.isFinite(domBal) && domBal >= 0) currentBalance = domBal;
 
-                setTextCached('hud-tasks', String(tasksDone));
-                setTextCached('hud-balance', '$' + currentBalance.toFixed(2));
-                setTextCached('hud-step-detail', currentStepDetail);
-
-                const statusText = isPaused ? 'PAUSE' : (isRunning ? 'ACTIF' : 'OFF');
-                const statusClass = isPaused ? 'hud-status paused' : (isRunning ? 'hud-status active' : 'hud-status offline');
-                if (lastHudCache.statusText !== statusText || lastHudCache.statusClass !== statusClass) {
-                    const statusEl = document.getElementById('hud-status');
-                    if (statusEl) {
-                        statusEl.textContent = statusText;
-                        statusEl.className = statusClass;
-                    }
-                    lastHudCache.statusText = statusText;
-                    lastHudCache.statusClass = statusClass;
-                }
-
+                const tEl = document.getElementById('hud-tasks');
+                const bEl = document.getElementById('hud-balance');
+                const sEl = document.getElementById('hud-step-detail');
+                const stEl = document.getElementById('hud-status');
                 const btnEl = document.getElementById('hud-btn');
                 const pauseBtnEl = document.getElementById('hud-pause-btn');
-                const modeKey = `${isRunning}-${isPaused}`;
-                if (lastHudCache.modeKey !== modeKey && btnEl && pauseBtnEl) {
-                    lastHudCache.modeKey = modeKey;
+
+                if (tEl) tEl.textContent = String(tasksDone);
+                if (bEl) bEl.textContent = '$' + currentBalance.toFixed(2);
+                if (sEl) sEl.textContent = currentStepDetail;
+
+                if (stEl) {
+                    stEl.textContent = isPaused ? 'PAUSE' : (isRunning ? 'ACTIF' : 'OFF');
+                    stEl.className = isPaused ? 'hud-status paused' : (isRunning ? 'hud-status active' : 'hud-status offline');
+                }
+                if (btnEl && pauseBtnEl) {
                     if (isRunning) {
                         btnEl.textContent = '■ STOP';
                         btnEl.classList.add('running');
@@ -1577,13 +1260,18 @@
                 if (!isRunning) {
                     runSessionId++;
                     const sid = runSessionId;
-                    isRunning = true; isPaused = false;
-                    window.updateHUD(); runBotLoop(sid);
+                    isRunning = true;
+                    isPaused = false;
+                    safeSetLS('botAutoResumeRunning', '1');
+                    window.updateHUD();
+                    runBotLoop(sid);
                 } else {
                     runSessionId++;
-                    isRunning = false; isPaused = false;
+                    isRunning = false;
+                    isPaused = false;
+                    clearRelayState();
+                    safeRemoveLS('botAutoResumeRunning');
                     currentStepDetail = "Arrêté";
-                    parkOrCloseSocialTab(true);
                     window.updateHUD();
                 }
             });
@@ -1600,6 +1288,16 @@
 
             currentBalance = readBalance();
             window.updateHUD();
+
+            // Reprise automatique si le bot était actif avant d'aller sur Instagram/TikTok
+            if (safeGetLS('botAutoResumeRunning') === '1' && !isRunning) {
+                runSessionId++;
+                const sid = runSessionId;
+                isRunning = true;
+                isPaused = false;
+                window.updateHUD();
+                runBotLoop(sid);
+            }
         }
 
         function ensureHUD() {
@@ -1611,7 +1309,7 @@
         } else {
             document.addEventListener('DOMContentLoaded', () => setTimeout(ensureHUD, 400), { once: true });
         }
-        hudInitTimer = setInterval(ensureHUD, 2500);
+        setInterval(ensureHUD, 2500);
     }
 
 })();
