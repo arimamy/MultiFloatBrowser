@@ -274,7 +274,7 @@
             setTimeout(() => {
                 window.location.replace(returnUrl);
             }, 250);
-            }
+        }
 
         function triggerTikTokClick(el) {
             if (!el) return;
@@ -703,8 +703,6 @@
                     return true;
                 }
             }
-            
-        
             closeModalWithX();
             await sleep(stepWait());
             return true;
