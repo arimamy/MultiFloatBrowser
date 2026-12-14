@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mamy_social
 // @namespace    http://tampermonkey.net/
-// @version      4.0
+// @version      4.1
 // @description  Mamy_social : navigation même fenêtre WebView (pr.social -> IG/TikTok -> retour pr.social/tasks + vérification).
 // @author       Vous & Gemini
 // @match        https://pr.social/tasks*
@@ -20,7 +20,6 @@
     const safeSetLS = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
     const safeRemoveLS = (k) => { try { localStorage.removeItem(k); } catch (e) {} };
 
-    // Clés de relais entre pr.social et IG/TikTok dans la même session WebView
     const RELAY_KEY = 'mamy_webview_relay_v4';
     const TASKS_URL = 'https://pr.social/tasks';
 
@@ -201,7 +200,6 @@
 
         async function processInstagram() {
             const relay = getRelayState();
-            // N'automatise Instagram que si le bot a lancé la navigation
             if (!relay || relay.step !== 'SOCIAL_OPENED') return;
 
             injectIgCss();
@@ -611,13 +609,18 @@
             return rect.width > 0 && rect.height > 0;
         }
 
+        // Vérifie uniquement les modales/overlays réellement visibles et contenant des actions de tâche
         function getActiveModalScope() {
             const panels = [...document.querySelectorAll('.tk-m, [role="dialog"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"], div[class*="popup"], div[class*="bottom"]')];
             for (let i = panels.length - 1; i >= 0; i--) {
                 const el = panels[i];
                 if (el.id === 'hud-panel' || el.closest('#hud-panel') || !isElementVisible(el)) continue;
-                const txt = fastText(el).toLowerCase();
-                if (/abonnement sur|s'abonner sur|j'aime sur|toutes les places sont prises|tâche suivante|en vérification|commencer|vérifier mon abonnement|vérifier|capture d'écran|annuler la tâche/i.test(txt)) {
+                // Ignore les conteneurs qui englobent toute la liste des tâches
+                const txt = fastText(el).trim().toLowerCase();
+                if (!txt || txt.length > 1500) continue;
+                const hasModalAction = el.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"], button[data-action="close"]');
+                const hasModalPhrase = /toutes les places sont prises|en vérification|commencer|vérifier mon abonnement|vérifier mon j['’']aime|capture d['’']écran|annuler la tâche/i.test(txt);
+                if (hasModalAction || hasModalPhrase) {
                     return el;
                 }
             }
@@ -635,27 +638,29 @@
         }
 
         function hasScreenshotRequirement() {
-            const scope = getActiveModalScope() || document.body;
+            const scope = getActiveModalScope();
+            if (!scope) return false;
             const txt = fastText(scope).replace(/\s+/g, ' ').toLowerCase();
             if (/aucune capture d['’']écran n['’']est nécessaire|pas de capture d['’']écran|sans capture d['’']écran/i.test(txt)) return false;
             return /(?:ajoutez|ajouter|envoyez|envoyer|joignez|joindre|uploadez|uploader)\s+(?:une\s+)?capture d['’']écran|capture d['’']écran\s+(?:requise|obligatoire|demandée)|fausses captures d['’']écran/i.test(txt);
         }
 
         function clickCancelTaskLink() {
-            const scope = getActiveModalScope() || document;
+            const scope = getActiveModalScope();
+            if (!scope) return false;
             for (const el of scope.querySelectorAll('a, button, div[role="button"], span')) {
                 if (el.closest('#hud-panel')) continue;
                 const t = fastText(el).replace(/\s+/g, ' ').trim();
                 if (/^annuler la tâche$/i.test(t)) {
-                    (el.closest('a, button, [role="button"]') || el).click();
-                    return true;
+                    const target = el.closest('a, button, [role="button"]') || el;
+                    if (isElementVisible(target)) { target.click(); return true; }
                 }
             }
             return false;
         }
 
         function clickConfirmCancelButton() {
-            const allButtons = [...document.querySelectorAll('button, div[role="button"], a')].filter(el => !el.closest('#hud-panel'));
+            const allButtons = [...document.querySelectorAll('button, div[role="button"], a')].filter(el => !el.closest('#hud-panel') && isElementVisible(el));
             for (let i = allButtons.length - 1; i >= 0; i--) {
                 const el = allButtons[i];
                 const t = fastText(el).replace(/\s+/g, ' ').trim();
@@ -671,17 +676,16 @@
         }
 
         function closeModalWithX() {
-            const root = getActiveModalScope() || document;
+            const root = getActiveModalScope();
+            if (!root) return false;
             const closeBtn = root.querySelector('button[data-action="close"]')
                 || [...root.querySelectorAll('button, div[role="button"]')].find(b => {
-                    if (b.closest('#hud-panel')) return false;
+                    if (b.closest('#hud-panel') || !isElementVisible(b)) return false;
                     const t = fastText(b).trim();
                     const aria = (b.getAttribute('aria-label') || '').toLowerCase();
                     return /^(×|✕|x)$/i.test(t) || /close|fermer/.test(aria);
                 });
             if (closeBtn) { closeBtn.click(); return true; }
-            const overlay = document.querySelector('#app > div.ov, div[class*="overlay"]');
-            if (overlay) { overlay.click(); return true; }
             return false;
         }
 
@@ -729,6 +733,7 @@
         };
 
         async function handleReturnToListViaX(sid) {
+            if (!getActiveModalScope()) return false;
             if (await cancelTaskAndConfirm(sid)) return true;
             if (!isPlacesFull() && !isTaskInVerificationState()) return false;
             setStep("Fermer X", "Places pleines / Vérif -> retour liste");
@@ -740,9 +745,9 @@
         }
 
         function findSocialActionLink() {
-            const scope = getActiveModalScope() || document;
+            const scope = getActiveModalScope();
+            if (!scope) return null;
             return scope.querySelector('a[data-go="do-open"]')
-                || document.querySelector('a[data-go="do-open"]')
                 || [...scope.querySelectorAll('a[href*="instagram.com"], a[href*="tiktok.com"]')].find(a => !a.closest('#hud-panel') && isElementVisible(a));
         }
 
@@ -797,10 +802,10 @@
         }
 
         function findStartButton() {
-            const scope = getActiveModalScope() || document;
+            const scope = getActiveModalScope();
+            if (!scope) return null;
             const candidates = [
                 scope.querySelector('button[data-go="start"]'),
-                document.querySelector('button[data-go="start"]'),
                 ...[...scope.querySelectorAll('button, div[role="button"]')].filter(b =>
                     !b.closest('#hud-panel') && /^commencer|start/i.test(fastText(b).trim())
                 )
@@ -815,12 +820,12 @@
                 if (isPlacesFull()) return 'FULL';
 
                 const activeScope = getActiveModalScope();
-                if (activeScope) {
-                    const txt = fastText(activeScope).toLowerCase();
-                    if ((txt.includes('abonnement sur') || txt.includes("s'abonner sur") || txt.includes("j'aime sur")) && !isSupportedModalOpen()) {
-                        closeModalWithX();
-                        return 'WRONG_TASK';
-                    }
+                if (!activeScope) return 'NO_MODAL';
+
+                const txt = fastText(activeScope).toLowerCase();
+                if ((txt.includes('abonnement sur') || txt.includes("s'abonner sur") || txt.includes("j'aime sur")) && !isSupportedModalOpen()) {
+                    closeModalWithX();
+                    return 'WRONG_TASK';
                 }
 
                 const existingLink = findSocialActionLink();
@@ -828,13 +833,13 @@
 
                 const startBtn = findStartButton();
                 if (startBtn) {
-                    const txt = fastText(startBtn).trim();
+                    const txtBtn = fastText(startBtn).trim();
                     const cdMs = getCountdownMs(startBtn);
                     if (cdMs > 0) {
                         await countdownWait(Math.min(cdMs + 300, 3000), "Start", "Commencer dans", sid);
                         continue;
                     }
-                    if (!isElementDisabled(startBtn) && /commencer|start/i.test(txt)) {
+                    if (!isElementDisabled(startBtn) && /commencer|start/i.test(txtBtn)) {
                         await countdownWait(CLICK_START_DELAY_MS, "Commencer", "Clic Commencer dans", sid);
                         if (!isActiveSession(sid)) return false;
                         startBtn.click();
@@ -848,9 +853,9 @@
         }
 
         function findVerifyButton() {
-            const scope = getActiveModalScope() || document;
+            const scope = getActiveModalScope();
+            if (!scope) return null;
             return scope.querySelector('button[data-go="apicheck"]')
-                || document.querySelector('button[data-go="apicheck"]')
                 || [...scope.querySelectorAll('button')].find(b => !b.closest('#hud-panel') && isElementVisible(b) && /vérifier|revérifi|verify/i.test(fastText(b).trim()));
         }
 
@@ -879,6 +884,24 @@
             return false;
         }
 
+        function findClickableTaskTarget(el) {
+            if (!el) return null;
+            const interactive = el.matches('button, a, [role="button"]')
+                ? el
+                : el.closest('button, a, [role="button"]')
+                || el.querySelector('button, a, [role="button"]')
+                || el;
+            return interactive;
+        }
+
+    
+
+        function triggerElementClick(el) {
+            if (!el) return;
+            try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+            try { el.click(); } catch (e) {}
+        }
+
         async function completePendingVerificationAfterReturn(relay, sid) {
             clearRelayState();
             const currentTaskName = relay.taskId || 'task';
@@ -889,15 +912,15 @@
             await sleep(1500);
             if (!isActiveSession(sid)) return;
 
-            // Si la modale n'est pas déjà ouverte, rouvrir la tâche "En cours / Continuer"
             if (!getActiveModalScope()) {
-                const rows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a')].filter(el => !el.closest('#hud-panel'));
+                const rows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a, div, li')].filter(el => !el.closest('#hud-panel') && isElementVisible(el));
                 const continueRow = rows.find(el => {
                     const t = fastText(el).toLowerCase();
+                    if (t.length > 400) return false;
                     return (t.includes('en cours') || t.includes('continuer')) && Boolean(detectSupportedTaskType(t));
                 });
                 if (continueRow) {
-                    continueRow.click();
+                    triggerElementClick(findClickableTaskTarget(continueRow));
                     await waitForModalScope(3500, sid);
                 }
             }
@@ -943,7 +966,6 @@
         async function runBotLoop(sid) {
             if (currentBalance === 0) currentBalance = readBalance();
 
-            // Si le script revient tout juste d'Instagram/TikTok dans la même session WebView
             const pendingRelay = getRelayState();
             if (pendingRelay && pendingRelay.step === 'VERIFY_PENDING') {
                 await completePendingVerificationAfterReturn(pendingRelay, sid);
@@ -990,14 +1012,16 @@
                     await countdownWait(stepWait(), "Recherche", "Recherche tâches IG/TikTok dans", sid);
                     if (!isActiveSession(sid)) return;
 
-                    const allRows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a')].filter(el => !el.closest('#hud-panel'));
+                    const allRows = [...getTaskScope().querySelectorAll('button, div[role="button"], .row, a, div, li')].filter(el => !el.closest('#hud-panel') && isElementVisible(el));
                     const validTasksList = [];
+                    const seenIds = new Set();
                     let resumeTaskObj = null;
 
                     for (const item of allRows) {
                         const rawTxt = fastText(item).trim();
                         const txt = rawTxt.toLowerCase();
-                        if (txt.length < 10) continue;
+                        if (txt.length < 10 || txt.length > 450) continue;
+
                         const matchesCount = (txt.match(/(?:(?:abonnement|s'abonner)\s+sur\s+(?:instagram|tiktok)|j['’']aime\s+sur\s+tiktok)/g) || []).length;
                         if (matchesCount !== 1) continue;
 
@@ -1006,15 +1030,21 @@
 
                         const lines = rawTxt.split('\n').map(l => l.trim()).filter(Boolean);
                         const taskId = lines.slice(0, 2).join('_');
+                        if (!taskId || seenIds.has(taskId)) continue;
+                        seenIds.add(taskId);
+
                         if (isTaskBlacklisted(taskId)) continue;
 
+                        const clickTarget = findClickableTaskTarget(item);
+                        if (!clickTarget || !isElementVisible(clickTarget)) continue;
+
                         if (txt.includes('en cours') || txt.includes('continuer')) {
-                            resumeTaskObj = { element: item, taskId, meta: taskMeta };
+                            resumeTaskObj = { element: clickTarget, taskId, meta: taskMeta };
                             break;
                         }
                         const placesMatch = txt.match(/(?:places?\s*:\s*|·\s*)([\d\s]+)(?:\s*restantes)?/i);
                         const places = placesMatch ? parseInt(placesMatch[1].replace(/\s/g, ''), 10) || 0 : 0;
-                        validTasksList.push({ element: item, places, taskId, meta: taskMeta });
+                        validTasksList.push({ element: clickTarget, places, taskId, meta: taskMeta });
                     }
 
                     if (!resumeTaskObj && validTasksList.length === 0) {
@@ -1028,17 +1058,23 @@
 
                     await countdownWait(OPEN_SUB_DELAY_MS, "Ouvrir", `Ouverture ${selectedTask.meta.label} dans`, sid);
                     if (!isActiveSession(sid)) return;
-                    selectedTask.element.click();
+                    triggerElementClick(selectedTask.element);
 
-                    await waitForModalScope(3000, sid);
+                    const openedModal = await waitForModalScope(3500, sid);
                     if (!isActiveSession(sid)) return;
+
+                    if (!openedModal) {
+                        markTaskAsFailed(selectedTask.taskId);
+                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
+                        continue;
+                    }
 
                     if (await handleReturnToListViaX(sid)) {
                         await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
                         continue;
                     }
 
-                    const startState = await syncStartButtonAndClick(3000, sid);
+                    const startState = await syncStartButtonAndClick(3500, sid);
                     if (!isActiveSession(sid)) return;
 
                     if (startState === 'SCREENSHOT') {
@@ -1048,6 +1084,10 @@
                     }
                     if (startState === 'FULL' || startState === 'WRONG_TASK') {
                         closeModalWithX();
+                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
+                        continue;
+                    }
+                    if (startState === 'NO_MODAL') {
                         await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
                         continue;
                     }
@@ -1071,7 +1111,6 @@
                         });
                         safeSetLS('botAutoResumeRunning', '1');
                         await sleep(500);
-                        // Navigation directe dans la même session WebView (comme le clic manuel)
                         window.location.href = actionLink.href;
                         return;
                     }
@@ -1098,7 +1137,7 @@
                 style.textContent = `
                     #hud-panel {
                         position: fixed;
-                        top: 110px;
+                        top: 56px;
                         left: 50%;
                         transform: translateX(-50%);
                         width: 92vw;
@@ -1287,7 +1326,6 @@
             currentBalance = readBalance();
             window.updateHUD();
 
-            // Reprise automatique si le bot était actif avant d'aller sur Instagram/TikTok
             if (safeGetLS('botAutoResumeRunning') === '1' && !isRunning) {
                 runSessionId++;
                 const sid = runSessionId;
