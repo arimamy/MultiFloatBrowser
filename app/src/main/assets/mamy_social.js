@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social_8Sessions
 // @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  Script autonome pour 8 sessions : clic précis sur 1 carte IG, Commencer, lien IG, S'abonner, retour pr.social, fermeture (X) / prochaine tâche sans boucle infinie.
+// @version      1.1
+// @description  Script autonome pour 8 sessions : clic précis sur 1 carte IG, Commencer, lien IG, Suivre IG, retour pr.social, reprise Tâche en cours / Continuer, Vérifier mon abonnement, fermeture (X) et passage à la tâche suivante.
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -166,7 +166,7 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // MODULE INSTAGRAM : CLIC SUR "S'ABONNER" PUIS RETOUR PR.SOCIAL
+    // MODULE INSTAGRAM : CLIC SUR "SUIVRE / S'ABONNER" PUIS RETOUR PR.SOCIAL
     // ═══════════════════════════════════════════════════════════════
     const host = window.location.hostname.toLowerCase();
 
@@ -204,7 +204,7 @@
                             if (window.location.hostname.includes('instagram.com')) {
                                 window.location.replace(backUrl);
                             }
-                        }, 900);
+                        }, 1000);
                     } else {
                         window.location.replace(backUrl);
                     }
@@ -217,22 +217,44 @@
         const isFollowBtnLabel = (s) => /^(suivre|follow|s'abonner|follow back)$/i.test(norm(s));
         const isAlreadyFollowingLabel = (s) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé)$/i.test(norm(s));
 
+        function scoreFollowCandidate(el) {
+            if (!isVisible(el) || el.closest('[role="dialog"]')) return -1;
+            const raw = textOf(el);
+            const n = norm(raw);
+            const aria = norm(el.getAttribute('aria-label') || '');
+            if (!isFollowBtnLabel(n) && !isFollowBtnLabel(aria)) return -1;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return -1;
+
+            const r = el.getBoundingClientRect();
+            if (r.width < 45 || r.height < 22 || r.height > 95) return -1;
+
+            let score = 10;
+            if (r.top < window.innerHeight * 0.72) score += 20;
+            if (el.tagName === 'BUTTON') score += 15;
+            if (n === 'suivre' || n === 'follow') score += 10;
+            return score;
+        }
+
         function findIgFollowButton() {
-            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')];
+            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span')];
+            let best = null;
+            let bestScore = -1;
+
             for (const el of nodes) {
-                if (!isVisible(el) || el.closest('[role="dialog"]')) continue;
-                const t = textOf(el);
-                if (!t || t.length > 30) continue;
-                if (isFollowBtnLabel(t)) {
-                    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-                    return el;
+                const target = (el.tagName === 'SPAN')
+                    ? (el.closest('button, div[role="button"], a[role="button"]') || el.parentElement)
+                    : el;
+                const sc = scoreFollowCandidate(target);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = target;
                 }
             }
-            return null;
+            return best;
         }
 
         function hasIgAlreadyFollowed() {
-            const nodes = [...document.querySelectorAll('button, div[role="button"]')];
+            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')];
             return nodes.some((el) => isVisible(el) && !el.closest('[role="dialog"]') && isAlreadyFollowingLabel(textOf(el)));
         }
 
@@ -242,19 +264,19 @@
 
             await sleep(rand(1100, 1600));
 
-            const deadline = Date.now() + 7500;
+            const deadline = Date.now() + 8000;
             let btn = null;
             while (Date.now() < deadline) {
                 btn = findIgFollowButton();
                 if (btn) break;
                 if (hasIgAlreadyFollowed()) {
-                    await sleep(600);
+                    await sleep(650);
                     goBackToPrSocial('ALREADY_FOLLOWED');
                     return;
                 }
                 const bodyN = norm(document.body ? document.body.innerText : '');
                 if (bodyN.includes("page n'est malheureusement pas disponible") || bodyN.includes("page isn't available")) {
-                    await sleep(600);
+                    await sleep(650);
                     goBackToPrSocial('UNAVAILABLE');
                     return;
                 }
@@ -262,7 +284,7 @@
             }
 
             if (btn) {
-                await sleep(rand(400, 750));
+                await sleep(rand(450, 800));
                 realTap(btn);
 
                 const confirmDeadline = Date.now() + 4500;
@@ -290,6 +312,7 @@
         }
         return;
     }
+    
 
     // ═══════════════════════════════════════════════════════════════
     // MODULE PR.SOCIAL : SÉLECTION 1 TÂCHE -> COMMENCER -> LIEN IG -> RETOUR (X)
@@ -432,6 +455,22 @@
         }) || null;
     }
 
+    function findContinueActiveTaskButton() {
+        const nodes = [...document.querySelectorAll('button, a, div[role="button"], span')];
+        for (const el of nodes) {
+            if (!isVisible(el) || el.closest('#ms8-hud')) continue;
+            const n = norm(textOf(el));
+            if (n === 'continuer' || n === 'continue') {
+                const wrap = el.closest('button, a, div[role="button"]') || el;
+                const wrapText = norm(textOf(wrap.parentElement || wrap));
+                if (wrapText.includes('tâche en cours') || wrapText.includes('abonnement sur instagram') || n === 'continuer' || n === 'continue') {
+                    return wrap;
+                }
+            }
+        }
+        return null;
+    }
+
     function findInstagramTaskLink() {
         const scope = getTaskModal() || document;
         const explicit = scope.querySelector('a[data-go="do-open"]');
@@ -548,22 +587,36 @@
         await sleep(1200);
         if (!canContinue(tok)) return;
 
+        // 1. Reprend la tâche en cours via "Continuer" si la modale n'est pas déjà ouverte
+        if (!getTaskModal()) {
+            const contBtn = findContinueActiveTaskButton();
+            if (contBtn) {
+                setStatus('Reprise tâche en cours...');
+                realTap(contBtn);
+                await waitForModal(2200, tok);
+                if (!canContinue(tok)) return;
+            }
+        }
+
+        // 2. Clique sur "Vérifier mon abonnement"
         const verifyBtn = findVerifyButton();
         if (verifyBtn) {
-            setStatus('Vérification tâche...');
-            await sleep(rand(1200, 1800));
+            setStatus('Clic Vérifier abonnement...');
+            await sleep(rand(1000, 1500));
             if (!canContinue(tok)) return;
             realTap(verifyBtn);
-            await sleep(rand(1600, 2200));
+            await sleep(rand(1800, 2500));
         }
 
         const balAfter = readPrBalance();
         const modalAfter = getTaskModal();
         const modalNorm = norm(modalAfter ? textOf(modalAfter) : '');
+        const pageNorm = norm(document.body ? document.body.innerText : '');
         const accepted =
             balAfter > balBefore ||
             modalNorm.includes('en vérification') ||
             modalNorm.includes('envoyée pour vérification') ||
+            pageNorm.includes('envoyée pour vérification') ||
             (flow.igResult === 'FOLLOWED' || flow.igResult === 'ALREADY_FOLLOWED');
 
         if (accepted) {
@@ -575,8 +628,9 @@
 
         if (typeof window.__ms8Render === 'function') window.__ms8Render();
 
-        setStatus('Fermeture (X) / tâche suivante...');
-        await sleep(rand(1000, 1500));
+        // 3. Clique sur (X) pour fermer la modale et revenir à la liste
+        setStatus('Fermeture (X) -> liste...');
+        await sleep(rand(1000, 1400));
         if (!canContinue(tok)) return;
         clickNextTaskOrClose();
         await sleep(rand(900, 1300));
@@ -707,6 +761,7 @@
             }
         }
     }
+    
 
     // ═══════════════════════════════════════════════════════════════
     // INTERFACE FLOTTANTE AUTONOME (BLEU GAMING - PAR SESSION)
