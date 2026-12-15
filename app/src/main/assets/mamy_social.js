@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social
 // @namespace    http://tampermonkey.net/
-// @version      4.4
-// @description  Mamy_social : actif uniquement sur l'onglet Tâches de pr.social + ouverture modale fiable dans WebView.
+// @version      4.5
+// @description  Mamy_social : ouverture tactile/WebView fiable des cartes pr.social + actif uniquement sur l'onglet Tâches.
 // @author       Vous & Gemini
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
@@ -439,7 +439,7 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PARTIE 2 : Mamy_social (ACTIF UNIQUEMENT SUR L'ONGLET TÂCHES DE PR.SOCIAL)
+    // PARTIE 2 : Mamy_social (PR.SOCIAL - ONGLET TÂCHES)
     // ═══════════════════════════════════════════════════════════════
     if (window.location.hostname.includes('pr.social')) {
 
@@ -468,21 +468,21 @@
             return hasTaskCards && (activeTab || window.location.pathname === '/' || window.location.pathname === '');
         }
 
-        const START_DELAY_MS        = 2500;
-        const OPEN_SUB_DELAY_MS     = 2500;
-        const CLICK_START_DELAY_MS  = 2500;
-        const FETCH_LINK_DELAY_MS   = 2500;
-        const CLICK_VERIFY_DELAY_MS = 2500;
+        const START_DELAY_MS        = 2000;
+        const OPEN_SUB_DELAY_MS     = 1800;
+        const CLICK_START_DELAY_MS  = 2000;
+        const FETCH_LINK_DELAY_MS   = 2000;
+        const CLICK_VERIFY_DELAY_MS = 2200;
 
         const BATCH_TASKS_LIMIT     = 10;
         const BATCH_PAUSE_MS        = 300000;
 
-        const VERIFY_WAIT_MIN       = 2800;
-        const VERIFY_WAIT_MAX       = 3200;
-        const FULL_PLACES_WAIT_MIN  = 2500;
-        const FULL_PLACES_WAIT_MAX  = 3000;
-        const STEP_MIN              = 2500;
-        const STEP_MAX              = 3000;
+        const VERIFY_WAIT_MIN       = 2500;
+        const VERIFY_WAIT_MAX       = 3000;
+        const FULL_PLACES_WAIT_MIN  = 2000;
+        const FULL_PLACES_WAIT_MAX  = 2500;
+        const STEP_MIN              = 2000;
+        const STEP_MAX              = 2500;
         const FAILED_TTL_MS         = 86400000;
         const MAX_EMPTY_CHECKS      = 3;
 
@@ -628,18 +628,25 @@
             }
         }
 
+        // Détection élargie de la modale / feuille ouverte sur pr.social
         function getActiveModalScope() {
-            const panels = [...document.querySelectorAll('.tk-m, [role="dialog"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"], div[class*="popup"]')];
+            const panels = [...document.querySelectorAll('.tk-m, [role="dialog"], [aria-modal="true"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"], div[class*="popup"], div[class*="overlay"]')];
             for (let i = panels.length - 1; i >= 0; i--) {
                 const el = panels[i];
                 if (el.id === 'hud-panel' || el.closest('#hud-panel') || !isElementVisible(el)) continue;
                 const txt = fastText(el).trim().toLowerCase();
-                if (!txt || txt.length > 1500) continue;
-                const hasModalAction = el.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"], button[data-action="close"]');
-                const hasModalPhrase = /toutes les places sont prises|en vérification|commencer|vérifier mon abonnement|vérifier mon j['’']aime|capture d['’']écran|annuler la tâche/i.test(txt);
+                if (!txt || txt.length > 2500) continue;
+                const hasModalAction = el.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"], button[data-action="close"], a[href*="instagram.com"], a[href*="tiktok.com"]');
+                const hasModalPhrase = /toutes les places sont prises|en vérification|commencer|vérifier mon abonnement|vérifier mon j['’']aime|capture d['’']écran|annuler la tâche|ouvrir le lien|aller sur/i.test(txt);
                 if (hasModalAction || hasModalPhrase) {
                     return el;
                 }
+            }
+
+            // Fallback : bouton Commencer / Vérifier / Lien social apparu directement dans le DOM
+            const directAction = document.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"]');
+            if (directAction && isElementVisible(directAction) && !directAction.closest('#hud-panel')) {
+                return directAction.closest('div') || document.body;
             }
             return null;
         }
@@ -649,7 +656,7 @@
             while (Date.now() - start < maxMs && isActiveSession(sid)) {
                 const scope = getActiveModalScope();
                 if (scope) return scope;
-                await sleep(350);
+                await sleep(300);
             }
             return null;
         }
@@ -670,7 +677,7 @@
                 const t = fastText(el).replace(/\s+/g, ' ').trim();
                 if (/^annuler la tâche$/i.test(t)) {
                     const target = el.closest('a, button, [role="button"]') || el;
-                    if (isElementVisible(target)) { target.click(); return true; }
+                    if (isElementVisible(target)) { simulateMobileTap(target); return true; }
                 }
             }
             return false;
@@ -684,7 +691,7 @@
                 if (/^annuler$/i.test(t)) {
                     const target = el.closest('button, [role="button"], a') || el;
                     if (!target.disabled && target.getAttribute('aria-disabled') !== 'true') {
-                        target.click();
+                        simulateMobileTap(target);
                         return true;
                     }
                 }
@@ -696,13 +703,13 @@
             const root = getActiveModalScope();
             if (!root) return false;
             const closeBtn = root.querySelector('button[data-action="close"]')
-                || [...root.querySelectorAll('button, div[role="button"]')].find(b => {
+                || [...root.querySelectorAll('button, div[role="button"], span')].find(b => {
                     if (b.closest('#hud-panel') || !isElementVisible(b)) return false;
                     const t = fastText(b).trim();
                     const aria = (b.getAttribute('aria-label') || '').toLowerCase();
                     return /^(×|✕|x)$/i.test(t) || /close|fermer/.test(aria);
                 });
-            if (closeBtn) { closeBtn.click(); return true; }
+            if (closeBtn) { simulateMobileTap(closeBtn); return true; }
             return false;
         }
 
@@ -762,8 +769,7 @@
         }
 
         function findSocialActionLink() {
-            const scope = getActiveModalScope();
-            if (!scope) return null;
+            const scope = getActiveModalScope() || document;
             return scope.querySelector('a[data-go="do-open"]')
                 || [...scope.querySelectorAll('a[href*="instagram.com"], a[href*="tiktok.com"]')].find(a => !a.closest('#hud-panel') && isElementVisible(a));
         }
@@ -774,7 +780,7 @@
                 if (hasScreenshotRequirement() || isPlacesFull()) return null;
                 const link = findSocialActionLink();
                 if (link && link.href) return link;
-                await sleep(350);
+                await sleep(300);
             }
             return null;
         }
@@ -799,7 +805,7 @@
                 const remMs = Math.max(0, endAt - Date.now());
                 const shortLabel = formatRemainingLabel(remMs);
                 setStep(`${badgePrefix} ${shortLabel}`, `${sentencePrefix} : ${shortLabel}`);
-                await sleep(Math.min(800, Math.max(200, remMs)));
+                await sleep(Math.min(700, Math.max(200, remMs)));
             }
         }
 
@@ -819,11 +825,10 @@
         }
 
         function findStartButton() {
-            const scope = getActiveModalScope();
-            if (!scope) return null;
+            const scope = getActiveModalScope() || document;
             const candidates = [
                 scope.querySelector('button[data-go="start"]'),
-                ...[...scope.querySelectorAll('button, div[role="button"]')].filter(b =>
+                ...[...scope.querySelectorAll('button, div[role="button"], a[role="button"]')].filter(b =>
                     !b.closest('#hud-panel') && /^commencer|start/i.test(fastText(b).trim())
                 )
             ];
@@ -859,21 +864,20 @@
                     if (!isElementDisabled(startBtn) && /commencer|start/i.test(txtBtn)) {
                         await countdownWait(CLICK_START_DELAY_MS, "Commencer", "Clic Commencer dans", sid);
                         if (!isActiveSession(sid)) return false;
-                        startBtn.click();
+                        simulateMobileTap(startBtn);
                         return 'CLICKED';
                     }
                 }
                 setStep("Sync", "Attente bouton Commencer...");
-                await sleep(400);
+                await sleep(350);
             }
             return false;
         }
 
         function findVerifyButton() {
-            const scope = getActiveModalScope();
-            if (!scope) return null;
+            const scope = getActiveModalScope() || document;
             return scope.querySelector('button[data-go="apicheck"]')
-                || [...scope.querySelectorAll('button')].find(b => !b.closest('#hud-panel') && isElementVisible(b) && /vérifier|revérifi|verify/i.test(fastText(b).trim()));
+                || [...scope.querySelectorAll('button, div[role="button"]')].find(b => !b.closest('#hud-panel') && isElementVisible(b) && /vérifier|revérifi|verify/i.test(fastText(b).trim()));
         }
 
         async function clickVerifyWhenReady(maxWaitMs, sid) {
@@ -891,25 +895,100 @@
                     if (!isElementDisabled(btn)) {
                         await countdownWait(CLICK_VERIFY_DELAY_MS, "Vérif", "Clic Vérifier dans", sid);
                         if (!isActiveSession(sid)) return false;
-                        btn.click();
+                        simulateMobileTap(btn);
                         return true;
                     }
                 }
                 setStep("Vérif", "Recherche bouton Vérifier...");
-                await sleep(400);
+                await sleep(350);
             }
             return false;
+        }
+
+        // Simulation complète d'un appui mobile Android WebView (Touch + Pointer + Mouse + click)
+        function simulateMobileTap(target) {
+            if (!target || !isElementVisible(target)) return;
+            try { target.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+            try { target.focus(); } catch (e) {}
+
+            const rect = target.getBoundingClientRect();
+            const cx = Math.round(rect.left + rect.width * 0.5);
+            const cy = Math.round(rect.top + rect.height * 0.5);
+
+            // 1. TouchEvent (essentiel sur Android WebView / mobile SPA)
+            try {
+                if (typeof Touch !== 'undefined' && typeof TouchEvent !== 'undefined') {
+                    const touchObj = new Touch({
+                        identifier: Date.now() % 10000,
+                        target: target,
+                        clientX: cx,
+                        clientY: cy,
+                        pageX: cx + window.scrollX,
+                        pageY: cy + window.scrollY,
+                        radiusX: 10,
+                        radiusY: 10,
+                        rotationAngle: 0,
+                        force: 1
+                    });
+                    target.dispatchEvent(new TouchEvent('touchstart', {
+                        bubbles: true,
+                        cancelable: true,
+                        view: window,
+                        touches: [touchObj],
+                        targetTouches: [touchObj],
+                        changedTouches: [touchObj]
+                    }));
+                    target.dispatchEvent(new TouchEvent('touchend', {
+                        bubbles: true,
+                        cancelable: true,
+                        view: window,
+                        touches: [],
+                        targetTouches: [],
+                        changedTouches: [touchObj]
+                    }));
+                }
+            } catch (e) {}
+
+            // 2. PointerEvent + MouseEvent
+            ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
+                try {
+                    if (type.startsWith('pointer') && typeof PointerEvent !== 'undefined') {
+                        target.dispatchEvent(new PointerEvent(type, {
+                            bubbles: true,
+                            cancelable: true,
+                            view: window,
+                            clientX: cx,
+                            clientY: cy,
+                            pointerId: 1,
+                            pointerType: 'touch',
+                            isPrimary: true
+                        }));
+                    } else {
+                        target.dispatchEvent(new MouseEvent(type, {
+                            bubbles: true,
+                            cancelable: true,
+                            view: window,
+                            clientX: cx,
+                            clientY: cy,
+                            button: 0,
+                            buttons: type.endsWith('down') ? 1 : 0
+                        }));
+                    }
+                } catch (e) {}
+            });
+
+            try { target.click(); } catch (e) {}
         }
 
         function findBestCardContainer(el) {
             let cur = el;
             let best = el;
-            for (let i = 0; i < 6 && cur; i++) {
+            for (let i = 0; i < 7 && cur && cur !== document.body; i++) {
                 const txt = fastText(cur).trim().toLowerCase();
                 const matchesCount = (txt.match(/(?:(?:abonnement|s'abonner)\s+sur\s+(?:instagram|tiktok)|j['’']aime\s+sur\s+tiktok)/g) || []).length;
                 if (matchesCount === 1 && txt.length <= 450) {
                     best = cur;
-                    if (cur.tagName === 'BUTTON' || cur.tagName === 'A' || cur.getAttribute('role') === 'button') {
+                    if (cur.tagName === 'BUTTON' || cur.tagName === 'A' || cur.getAttribute('role') === 'button' || cur.hasAttribute('data-id') || cur.hasAttribute('data-task')) {
                         return cur;
                     }
                 } else if (matchesCount > 1) {
@@ -920,43 +999,33 @@
             return best;
         }
 
-        function clickTaskRow(el) {
-            if (!el) return;
+        async function openTaskCardReliably(el, sid) {
+            if (!el) return null;
             const card = findBestCardContainer(el);
-            const candidates = [];
-            const pushUnique = (node) => {
-                if (node && !node.closest('#hud-panel') && isElementVisible(node) && !candidates.includes(node)) {
-                    candidates.push(node);
+
+            // Liste ordonnée des cibles possibles sur la carte (bouton/lien, titre, @pseudo, prix, carte entière)
+            const targets = [];
+            const addTarget = (node) => {
+                if (node && !node.closest('#hud-panel') && isElementVisible(node) && !targets.includes(node)) {
+                    targets.push(node);
                 }
             };
 
-            pushUnique(card.closest('button, a, [role="button"]'));
-            pushUnique(card);
-            pushUnique(card.querySelector('button, a, [role="button"]'));
-            const handleSpan = [...card.querySelectorAll('span, div, p')].find(n => /@[\w.]+/.test(fastText(n)));
-            pushUnique(handleSpan);
-            pushUnique(el);
+            addTarget(card.closest('button, a, [role="button"]'));
+            addTarget(card.querySelector('button, a, [role="button"]'));
+            const titleNode = [...card.querySelectorAll('div, span, p, b, strong')].find(n => /abonnement sur|j['’']aime sur/i.test(fastText(n)) && fastText(n).length < 50);
+            addTarget(titleNode);
+            const priceNode = [...card.querySelectorAll('div, span, p, b, strong')].find(n => /^\$0\.\d+/.test(fastText(n).trim()));
+            addTarget(priceNode);
+            addTarget(card);
 
-            for (const target of candidates) {
-                try { target.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
-                try { target.focus(); } catch (e) {}
-                const rect = target.getBoundingClientRect();
-                const cx = rect.left + Math.min(rect.width * 0.4, Math.max(8, rect.width / 2));
-                const cy = rect.top + Math.max(8, rect.height / 2);
-
-                ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
-                    try {
-                        target.dispatchEvent(new MouseEvent(type, {
-                            bubbles: true,
-                            cancelable: true,
-                            view: window,
-                            clientX: cx,
-                            clientY: cy
-                        }));
-                    } catch (e) {}
-                });
-                try { target.click(); } catch (e) {}
+            for (const target of targets) {
+                if (!isActiveSession(sid)) return null;
+                simulateMobileTap(target);
+                const modal = await waitForModalScope(950, sid);
+                if (modal) return modal;
             }
+            return null;
         }
 
         async function completePendingVerificationAfterReturn(relay, sid) {
@@ -977,8 +1046,7 @@
                     return (t.includes('en cours') || t.includes('continuer')) && Boolean(detectSupportedTaskType(t));
                 });
                 if (continueRow) {
-                    clickTaskRow(continueRow);
-                    await waitForModalScope(3500, sid);
+                    await openTaskCardReliably(continueRow, sid);
                 }
             }
 
@@ -1118,14 +1186,13 @@
 
                     await countdownWait(OPEN_SUB_DELAY_MS, "Ouvrir", `Ouverture ${selectedTask.meta.label} dans`, sid);
                     if (!isActiveSession(sid)) return;
-                    clickTaskRow(selectedTask.element);
 
-                    const openedModal = await waitForModalScope(3500, sid);
+                    const openedModal = await openTaskCardReliably(selectedTask.element, sid);
                     if (!isActiveSession(sid)) return;
 
                     if (!openedModal) {
                         markTaskAsFailed(selectedTask.taskId);
-                        await countdownWait(fullPlacesWait(), "Retour", "Retour liste dans", sid);
+                        await countdownWait(fullPlacesWait(), "Pas ouvert", "Carte non ouverte -> essai suivant dans", sid);
                         continue;
                     }
 
@@ -1170,7 +1237,7 @@
                             returnUrl: window.location.href
                         });
                         safeSetLS('botAutoResumeRunning', '1');
-                        await sleep(500);
+                        await sleep(400);
                         window.location.href = actionLink.href;
                         return;
                     }
