@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Mamy_social
 // @namespace    http://tampermonkey.net/
-// @version      4.1
-// @description  Mamy_social : navigation même fenêtre WebView (pr.social -> IG/TikTok -> retour pr.social/tasks + vérification).
+// @version      4.3
+// @description  Mamy_social : actif uniquement sur l'onglet Tâches de pr.social + navigation même fenêtre WebView.
 // @author       Vous & Gemini
-// @match        https://pr.social/tasks*
+// @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://www.tiktok.com/*
 // @run-at       document-start
@@ -439,9 +439,25 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // PARTIE 2 : Mamy_social (PR.SOCIAL + REPRISE AUTO APRÈS RETOUR)
+    // PARTIE 2 : Mamy_social (ACTIF UNIQUEMENT SUR L'ONGLET TÂCHES DE PR.SOCIAL)
     // ═══════════════════════════════════════════════════════════════
     if (window.location.hostname.includes('pr.social')) {
+
+        function isOnTasksTab() {
+            if (/\/tasks(\/|$|\?)/i.test(window.location.pathname)) return true;
+            const bodyTxt = fastText(document.body).toLowerCase();
+            const hasTaskCards = /(?:abonnement|s'abonner)\s+sur\s+(?:instagram|tiktok)|j['’']aime\s+sur\s+tiktok/i.test(bodyTxt);
+            const activeTab = [...document.querySelectorAll('a, button, [role="tab"], div')].some(el => {
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (!rect || rect.width === 0 || rect.height === 0) return false;
+                const t = fastText(el).trim().toLowerCase();
+                if (t !== 'tâches' && t !== 'tasks') return false;
+                const cls = (el.className || '').toString().toLowerCase();
+                const aria = (el.getAttribute && el.getAttribute('aria-selected')) || '';
+                return aria === 'true' || cls.includes('active') || cls.includes('selected') || cls.includes('current');
+            });
+            return hasTaskCards && (activeTab || window.location.pathname === '/' || window.location.pathname === '');
+        }
 
         const START_DELAY_MS        = 2500;
         const OPEN_SUB_DELAY_MS     = 2500;
@@ -464,7 +480,7 @@
         let isRunning = false;
         let isPaused = false;
         let runSessionId = 0;
-        let currentStepDetail = "En attente de démarrage";
+        let currentStepDetail = "En attente de l'onglet Tâches";
 
         let tasksDone = parseInt(safeGetLS('botTasksDoneTotal', '0'), 10) || 0;
         let currentBalance = 0;
@@ -477,7 +493,7 @@
             failedTasks = {};
         }
 
-        const isActiveSession = (sid) => isRunning && sid === runSessionId;
+        const isActiveSession = (sid) => isRunning && sid === runSessionId && isOnTasksTab();
 
         function detectSupportedTaskType(rawTxt) {
             const txt = (rawTxt || '').toLowerCase();
@@ -609,13 +625,11 @@
             return rect.width > 0 && rect.height > 0;
         }
 
-        // Vérifie uniquement les modales/overlays réellement visibles et contenant des actions de tâche
         function getActiveModalScope() {
-            const panels = [...document.querySelectorAll('.tk-m, [role="dialog"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"], div[class*="popup"], div[class*="bottom"]')];
+            const panels = [...document.querySelectorAll('.tk-m, [role="dialog"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"], div[class*="popup"]')];
             for (let i = panels.length - 1; i >= 0; i--) {
                 const el = panels[i];
                 if (el.id === 'hud-panel' || el.closest('#hud-panel') || !isElementVisible(el)) continue;
-                // Ignore les conteneurs qui englobent toute la liste des tâches
                 const txt = fastText(el).trim().toLowerCase();
                 if (!txt || txt.length > 1500) continue;
                 const hasModalAction = el.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"], button[data-action="close"]');
@@ -884,23 +898,27 @@
             return false;
         }
 
-        function findClickableTaskTarget(el) {
-            if (!el) return null;
-            const interactive = el.matches('button, a, [role="button"]')
-                ? el
-                : el.closest('button, a, [role="button"]')
-                || el.querySelector('button, a, [role="button"]')
-                || el;
-            return interactive;
-        }
-
-    
-
-        function triggerElementClick(el) {
+        function clickTaskRow(el) {
             if (!el) return;
-            try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
-            try { el.click(); } catch (e) {}
+            const targets = [];
+            const parentBtn = el.closest('button, a, [role="button"], .row, li');
+            if (parentBtn && isElementVisible(parentBtn)) targets.push(parentBtn);
+            if (isElementVisible(el)) targets.push(el);
+            const childBtn = el.querySelector('button, a, [role="button"]');
+            if (childBtn && isElementVisible(childBtn)) targets.push(childBtn);
+
+            for (const target of targets) {
+                try { target.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
+                try { target.focus(); } catch (e) {}
+                ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
+                    try {
+                        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+                    } catch (e) {}
+                });
+                try { target.click(); } catch (e) {}
+            }
         }
+        
 
         async function completePendingVerificationAfterReturn(relay, sid) {
             clearRelayState();
@@ -920,7 +938,7 @@
                     return (t.includes('en cours') || t.includes('continuer')) && Boolean(detectSupportedTaskType(t));
                 });
                 if (continueRow) {
-                    triggerElementClick(findClickableTaskTarget(continueRow));
+                    clickTaskRow(continueRow);
                     await waitForModalScope(3500, sid);
                 }
             }
@@ -978,6 +996,12 @@
 
             while (isActiveSession(sid)) {
                 try {
+                    if (!isOnTasksTab()) {
+                        setStep("Hors Tâches", "Ouvre l'onglet Tâches pour continuer");
+                        await sleep(1200);
+                        continue;
+                    }
+
                     ensureHUD();
                     const balanceBeforeTask = readBalance();
                     if (balanceBeforeTask > currentBalance) currentBalance = balanceBeforeTask;
@@ -1035,16 +1059,13 @@
 
                         if (isTaskBlacklisted(taskId)) continue;
 
-                        const clickTarget = findClickableTaskTarget(item);
-                        if (!clickTarget || !isElementVisible(clickTarget)) continue;
-
                         if (txt.includes('en cours') || txt.includes('continuer')) {
-                            resumeTaskObj = { element: clickTarget, taskId, meta: taskMeta };
+                            resumeTaskObj = { element: item, taskId, meta: taskMeta };
                             break;
                         }
                         const placesMatch = txt.match(/(?:places?\s*:\s*|·\s*)([\d\s]+)(?:\s*restantes)?/i);
                         const places = placesMatch ? parseInt(placesMatch[1].replace(/\s/g, ''), 10) || 0 : 0;
-                        validTasksList.push({ element: clickTarget, places, taskId, meta: taskMeta });
+                        validTasksList.push({ element: item, places, taskId, meta: taskMeta });
                     }
 
                     if (!resumeTaskObj && validTasksList.length === 0) {
@@ -1058,7 +1079,7 @@
 
                     await countdownWait(OPEN_SUB_DELAY_MS, "Ouvrir", `Ouverture ${selectedTask.meta.label} dans`, sid);
                     if (!isActiveSession(sid)) return;
-                    triggerElementClick(selectedTask.element);
+                    clickTaskRow(selectedTask.element);
 
                     const openedModal = await waitForModalScope(3500, sid);
                     if (!isActiveSession(sid)) return;
@@ -1129,7 +1150,13 @@
         // INTERFACE (HUD) - Mamy_social (THÈME BLEU GAMING)
         // ═══════════════════════════════════════════════
         function buildUI() {
-            if (!document.body || document.getElementById('hud-panel')) return;
+            if (!document.body) return;
+            if (!isOnTasksTab()) {
+                const existing = document.getElementById('hud-panel');
+                if (existing) existing.remove();
+                return;
+            }
+            if (document.getElementById('hud-panel')) return;
 
             if (!document.getElementById('mamy-social-hud-style')) {
                 const style = document.createElement('style');
@@ -1252,6 +1279,11 @@
             });
 
             window.updateHUD = function() {
+                if (!isOnTasksTab()) {
+                    const existing = document.getElementById('hud-panel');
+                    if (existing) existing.remove();
+                    return;
+                }
                 if (!document.getElementById('hud-panel')) {
                     buildUI();
                     return;
@@ -1326,7 +1358,7 @@
             currentBalance = readBalance();
             window.updateHUD();
 
-            if (safeGetLS('botAutoResumeRunning') === '1' && !isRunning) {
+            if (safeGetLS('botAutoResumeRunning') === '1' && !isRunning && isOnTasksTab()) {
                 runSessionId++;
                 const sid = runSessionId;
                 isRunning = true;
@@ -1337,7 +1369,13 @@
         }
 
         function ensureHUD() {
-            if (!document.getElementById('hud-panel') && document.body) buildUI();
+            if (!document.body) return;
+            if (isOnTasksTab()) {
+                if (!document.getElementById('hud-panel')) buildUI();
+            } else {
+                const existing = document.getElementById('hud-panel');
+                if (existing) existing.remove();
+            }
         }
 
         if (document.body) {
