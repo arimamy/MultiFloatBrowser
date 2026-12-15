@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social_8Sessions
 // @namespace    http://tampermonkey.net/
-// @version      1.1
-// @description  Script autonome pour 8 sessions : clic précis sur 1 carte IG, Commencer, lien IG, Suivre IG, retour pr.social, reprise Tâche en cours / Continuer, Vérifier mon abonnement, fermeture (X) et passage à la tâche suivante.
+// @version      1.3
+// @description  Script autonome pour 8 sessions : clic Suivre IG, retour pr.social sans pause, reprise Tâche en cours / Continuer, Vérifier mon abonnement, fermeture (X) et tâche suivante.
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -30,6 +30,7 @@
 
     const SID = getSessionId();
     const STATE_KEY = 'MS8_FLOW_' + SID;
+    const FALLBACK_FLOW_KEY = 'MS8_LAST_FLOW';
     const DONE_KEY = 'MS8_DONE_' + SID;
     const SKIP_KEY = 'MS8_SKIP_' + SID;
     const HUD_POS_KEY = 'MS8_HUD_POS_' + SID;
@@ -60,9 +61,13 @@
     }
 
     function getFlow() {
-        const st = loadJSON(STATE_KEY, null);
-        if (!st || !st.ts || Date.now() - st.ts > 300000) {
+        let st = loadJSON(STATE_KEY, null);
+        if (!st || !st.ts || Date.now() - st.ts > 600000) {
+            st = loadJSON(FALLBACK_FLOW_KEY, null);
+        }
+        if (!st || !st.ts || Date.now() - st.ts > 600000) {
             removeKey(STATE_KEY);
+            removeKey(FALLBACK_FLOW_KEY);
             return null;
         }
         return st;
@@ -70,11 +75,14 @@
 
     function setFlow(patch) {
         const prev = getFlow() || {};
-        saveJSON(STATE_KEY, { ...prev, ...patch, ts: Date.now() });
+        const next = { ...prev, ...patch, paused: false, ts: Date.now() };
+        saveJSON(STATE_KEY, next);
+        saveJSON(FALLBACK_FLOW_KEY, next);
     }
 
     function clearFlow() {
         removeKey(STATE_KEY);
+        removeKey(FALLBACK_FLOW_KEY);
     }
 
     function getDoneCount() {
@@ -180,13 +188,13 @@
             const flow = getFlow();
             const backUrl = (flow && flow.returnUrl) ? flow.returnUrl : TASKS_FALLBACK_URL;
 
-            if (flow) {
-                setFlow({
-                    phase: 'RETURN_TO_PR',
-                    igResult: resultStatus,
-                    fromIgAt: Date.now()
-                });
-            }
+            setFlow({
+                phase: 'RETURN_TO_PR',
+                autoResume: true,
+                paused: false,
+                igResult: resultStatus,
+                fromIgAt: Date.now()
+            });
 
             try {
                 if (window.opener && !window.opener.closed) {
@@ -204,7 +212,7 @@
                             if (window.location.hostname.includes('instagram.com')) {
                                 window.location.replace(backUrl);
                             }
-                        }, 1000);
+                        }, 1100);
                     } else {
                         window.location.replace(backUrl);
                     }
@@ -226,10 +234,10 @@
             if (el.disabled || el.getAttribute('aria-disabled') === 'true') return -1;
 
             const r = el.getBoundingClientRect();
-            if (r.width < 45 || r.height < 22 || r.height > 95) return -1;
+            if (r.width < 30 || r.height < 16 || r.height > 120) return -1;
 
             let score = 10;
-            if (r.top < window.innerHeight * 0.72) score += 20;
+            if (r.top < window.innerHeight * 0.78) score += 20;
             if (el.tagName === 'BUTTON') score += 15;
             if (n === 'suivre' || n === 'follow') score += 10;
             return score;
@@ -260,23 +268,24 @@
 
         async function runIgFollowFlow() {
             const flow = getFlow();
-            if (!flow || flow.phase !== 'IN_IG') return;
+            if (!flow || (flow.phase !== 'IN_IG' && flow.phase !== 'OPENING_IG')) return;
 
-            await sleep(rand(1100, 1600));
+            setFlow({ phase: 'IN_IG', autoResume: true, paused: false });
+            await sleep(rand(1200, 1700));
 
-            const deadline = Date.now() + 8000;
+            const deadline = Date.now() + 8500;
             let btn = null;
             while (Date.now() < deadline) {
                 btn = findIgFollowButton();
                 if (btn) break;
                 if (hasIgAlreadyFollowed()) {
-                    await sleep(650);
+                    await sleep(600);
                     goBackToPrSocial('ALREADY_FOLLOWED');
                     return;
                 }
                 const bodyN = norm(document.body ? document.body.innerText : '');
                 if (bodyN.includes("page n'est malheureusement pas disponible") || bodyN.includes("page isn't available")) {
-                    await sleep(650);
+                    await sleep(600);
                     goBackToPrSocial('UNAVAILABLE');
                     return;
                 }
@@ -286,8 +295,14 @@
             if (btn) {
                 await sleep(rand(450, 800));
                 realTap(btn);
+                try {
+                    const innerSpan = btn.querySelector('span');
+                    if (innerSpan && isVisible(innerSpan)) {
+                        innerSpan.click();
+                    }
+                } catch (e) {}
 
-                const confirmDeadline = Date.now() + 4500;
+                const confirmDeadline = Date.now() + 3000;
                 let confirmed = false;
                 while (Date.now() < confirmDeadline) {
                     await sleep(300);
@@ -296,7 +311,7 @@
                         break;
                     }
                 }
-                await sleep(confirmed ? rand(1000, 1500) : rand(1600, 2200));
+                await sleep(confirmed ? rand(900, 1300) : rand(1200, 1600));
                 goBackToPrSocial(confirmed ? 'FOLLOWED' : 'CLICKED');
                 return;
             }
@@ -312,7 +327,6 @@
         }
         return;
     }
-    
 
     // ═══════════════════════════════════════════════════════════════
     // MODULE PR.SOCIAL : SÉLECTION 1 TÂCHE -> COMMENCER -> LIEN IG -> RETOUR (X)
@@ -325,6 +339,7 @@
     let statusText = 'Prêt';
     let lastAttemptedTaskKey = null;
     let sameTaskFailCount = 0;
+    let loopBusy = false;
 
     function isTasksPage() {
         if (/\/tasks(\/|$|\?)/i.test(window.location.pathname)) return true;
@@ -346,16 +361,14 @@
     }
 
     function canContinue(tok) {
-        return running && tok === cycleToken && isTasksPage();
+        return running && !paused && tok === cycleToken && isTasksPage();
     }
 
     async function waitStep(ms, label, tok) {
         const end = Date.now() + ms;
-        while (Date.now() < end && canContinue(tok)) {
+        while (Date.now() < end && running && tok === cycleToken && isTasksPage()) {
             if (paused) {
-                setStatus('En pause');
-                await sleep(500);
-                continue;
+                paused = false;
             }
             const rem = Math.max(1, Math.ceil((end - Date.now()) / 1000));
             setStatus(`${label} (${rem}s)`);
@@ -561,10 +574,10 @@
         const origOpen = window.open;
         window.open = function (url) {
             const flow = getFlow();
-            if (flow && flow.phase === 'OPENING_IG' && url) {
+            if (flow && (flow.phase === 'OPENING_IG' || flow.autoResume) && url) {
                 try {
                     const absUrl = new URL(String(url), window.location.href).href;
-                    setFlow({ phase: 'IN_IG', igUrl: absUrl, returnUrl: window.location.href });
+                    setFlow({ phase: 'IN_IG', autoResume: true, paused: false, igUrl: absUrl, returnUrl: window.location.href });
                     window.location.assign(absUrl);
                     return window;
                 } catch (e) {}
@@ -577,35 +590,38 @@
 
     async function handleReturnFromInstagram(tok) {
         const flow = getFlow();
-        if (!flow || flow.phase !== 'RETURN_TO_PR') return;
+        const hasActiveBanner = Boolean(findContinueActiveTaskButton());
+        if (!flow && !hasActiveBanner) return;
+        if (flow && !['RETURN_TO_PR', 'OPENING_IG', 'IN_IG'].includes(flow.phase) && !hasActiveBanner) return;
 
-        const finishedTaskKey = flow.taskKey || null;
-        const balBefore = typeof flow.balBefore === 'number' ? flow.balBefore : readPrBalance();
+        paused = false;
+        running = true;
+
+        const finishedTaskKey = flow && flow.taskKey ? flow.taskKey : null;
+        const balBefore = flow && typeof flow.balBefore === 'number' ? flow.balBefore : readPrBalance();
         clearFlow();
 
         setStatus('Retour pr.social...');
-        await sleep(1200);
+        await sleep(1100);
         if (!canContinue(tok)) return;
 
-        // 1. Reprend la tâche en cours via "Continuer" si la modale n'est pas déjà ouverte
         if (!getTaskModal()) {
             const contBtn = findContinueActiveTaskButton();
             if (contBtn) {
-                setStatus('Reprise tâche en cours...');
+                setStatus('Clic Continuer tâche...');
                 realTap(contBtn);
-                await waitForModal(2200, tok);
+                await waitForModal(2400, tok);
                 if (!canContinue(tok)) return;
             }
         }
 
-        // 2. Clique sur "Vérifier mon abonnement"
         const verifyBtn = findVerifyButton();
         if (verifyBtn) {
             setStatus('Clic Vérifier abonnement...');
-            await sleep(rand(1000, 1500));
+            await sleep(rand(900, 1400));
             if (!canContinue(tok)) return;
             realTap(verifyBtn);
-            await sleep(rand(1800, 2500));
+            await sleep(rand(1700, 2300));
         }
 
         const balAfter = readPrBalance();
@@ -617,7 +633,7 @@
             modalNorm.includes('en vérification') ||
             modalNorm.includes('envoyée pour vérification') ||
             pageNorm.includes('envoyée pour vérification') ||
-            (flow.igResult === 'FOLLOWED' || flow.igResult === 'ALREADY_FOLLOWED');
+            (flow && (flow.igResult === 'FOLLOWED' || flow.igResult === 'ALREADY_FOLLOWED' || flow.igResult === 'CLICKED'));
 
         if (accepted) {
             setDoneCount(getDoneCount() + 1);
@@ -628,141 +644,151 @@
 
         if (typeof window.__ms8Render === 'function') window.__ms8Render();
 
-        // 3. Clique sur (X) pour fermer la modale et revenir à la liste
         setStatus('Fermeture (X) -> liste...');
-        await sleep(rand(1000, 1400));
+        await sleep(rand(900, 1300));
         if (!canContinue(tok)) return;
         clickNextTaskOrClose();
-        await sleep(rand(900, 1300));
+        await sleep(rand(800, 1200));
     }
 
     async function mainLoop(tok) {
-        if (!isTasksPage()) {
-            setStatus("Ouvre l'onglet Tâches");
-            return;
-        }
+        if (loopBusy) return;
+        loopBusy = true;
 
-        await handleReturnFromInstagram(tok);
-        if (!canContinue(tok)) return;
+        try {
+            if (!isTasksPage()) {
+                setStatus("Ouvre l'onglet Tâches");
+                return;
+            }
 
-        let emptyTries = 0;
+            await handleReturnFromInstagram(tok);
+            if (!canContinue(tok)) return;
 
-        while (canContinue(tok)) {
-            try {
-                if (paused) {
-                    setStatus('En pause');
-                    await sleep(500);
-                    continue;
-                }
+            let emptyTries = 0;
 
-                if (getTaskModal()) {
-                    const vBtn = findVerifyButton();
-                    if (vBtn && norm(textOf(vBtn)).includes('vérifier')) {
-                        realTap(vBtn);
-                        await sleep(1400);
+            while (canContinue(tok)) {
+                try {
+                    if (getTaskModal()) {
+                        const vBtn = findVerifyButton();
+                        if (vBtn && norm(textOf(vBtn)).includes('vérifier')) {
+                            realTap(vBtn);
+                            await sleep(1400);
+                        }
+                        clickModalCloseX();
+                        await sleep(900);
                     }
-                    clickModalCloseX();
-                    await sleep(900);
-                }
 
-                await waitStep(rand(1200, 1700), 'Recherche tâche IG', tok);
-                if (!canContinue(tok)) return;
+                    await waitStep(rand(1200, 1700), 'Recherche tâche IG', tok);
+                    if (!canContinue(tok)) return;
 
-                const task = pickSingleInstagramTask();
-                if (!task) {
-                    emptyTries++;
-                    if (emptyTries >= 4) {
-                        setStatus('Aucune tâche IG disponible');
-                        await sleep(2500);
-                        emptyTries = 0;
-                    } else {
-                        await sleep(1200);
-                    }
-                    continue;
-                }
-
-                emptyTries = 0;
-
-                if (task.taskKey === lastAttemptedTaskKey) {
-                    sameTaskFailCount++;
-                    if (sameTaskFailCount >= 2) {
-                        addSkippedTask(task.taskKey);
-                        sameTaskFailCount = 0;
+                    const task = pickSingleInstagramTask();
+                    if (!task) {
+                        emptyTries++;
+                        if (emptyTries >= 4) {
+                            setStatus('Aucune tâche IG disponible');
+                            await sleep(2500);
+                            emptyTries = 0;
+                        } else {
+                            await sleep(1200);
+                        }
                         continue;
                     }
-                } else {
-                    lastAttemptedTaskKey = task.taskKey;
-                    sameTaskFailCount = 0;
-                }
 
-                setStatus(`Ouverture ${task.taskKey}`);
-                const modal = await openTaskCard(task, tok);
-                if (!canContinue(tok)) return;
+                    emptyTries = 0;
 
-                if (!modal) {
-                    addSkippedTask(task.taskKey);
-                    continue;
-                }
+                    if (task.taskKey === lastAttemptedTaskKey) {
+                        sameTaskFailCount++;
+                        if (sameTaskFailCount >= 2) {
+                            addSkippedTask(task.taskKey);
+                            sameTaskFailCount = 0;
+                            continue;
+                        }
+                    } else {
+                        lastAttemptedTaskKey = task.taskKey;
+                        sameTaskFailCount = 0;
+                    }
 
-                const modalN = norm(textOf(modal));
-                if (modalN.includes('toutes les places sont prises')) {
-                    addSkippedTask(task.taskKey);
-                    clickModalCloseX();
-                    await sleep(800);
-                    continue;
-                }
-
-                const startBtn = findStartButton();
-                if (startBtn) {
-                    setStatus('Clic Commencer');
-                    await sleep(rand(1000, 1500));
+                    setStatus(`Ouverture ${task.taskKey}`);
+                    const modal = await openTaskCard(task, tok);
                     if (!canContinue(tok)) return;
-                    realTap(startBtn);
-                    await sleep(rand(1200, 1700));
+
+                    if (!modal) {
+                        addSkippedTask(task.taskKey);
+                        continue;
+                    }
+
+                    const modalN = norm(textOf(modal));
+                    if (modalN.includes('toutes les places sont prises')) {
+                        addSkippedTask(task.taskKey);
+                        clickModalCloseX();
+                        await sleep(800);
+                        continue;
+                    }
+
+                    const startBtn = findStartButton();
+                    if (startBtn) {
+                        setStatus('Clic Commencer');
+                        await sleep(rand(1000, 1500));
+                        if (!canContinue(tok)) return;
+                        realTap(startBtn);
+                        await sleep(rand(1200, 1700));
+                    }
+
+                    setStatus('Récupération lien IG');
+                    const igLink = await waitForInstagramLink(4500, tok);
+                    if (!canContinue(tok)) return;
+
+                    if (!igLink || !igLink.href) {
+                        addSkippedTask(task.taskKey);
+                        clickModalCloseX();
+                        await sleep(800);
+                        continue;
+                    }
+
+                    const targetIgUrl = igLink.href;
+                    const balBefore = readPrBalance();
+
+                    setFlow({
+                        phase: 'OPENING_IG',
+                        autoResume: true,
+                        paused: false,
+                        taskKey: task.taskKey,
+                        igUrl: targetIgUrl,
+                        balBefore: balBefore,
+                        returnUrl: window.location.href
+                    });
+
+                    setStatus('Ouverture Instagram...');
+                    await sleep(rand(700, 1100));
+                    if (!canContinue(tok)) return;
+
+                    setFlow({ phase: 'IN_IG', autoResume: true, paused: false });
+                    realTap(igLink);
+
+                    await sleep(500);
+                    if (window.location.href.includes('pr.social')) {
+                        window.location.assign(targetIgUrl);
+                    }
+                    return;
+                } catch (e) {
+                    setStatus('Erreur temporaire');
+                    await sleep(1200);
                 }
-
-                setStatus('Récupération lien IG');
-                const igLink = await waitForInstagramLink(4500, tok);
-                if (!canContinue(tok)) return;
-
-                if (!igLink || !igLink.href) {
-                    addSkippedTask(task.taskKey);
-                    clickModalCloseX();
-                    await sleep(800);
-                    continue;
-                }
-
-                const targetIgUrl = igLink.href;
-                const balBefore = readPrBalance();
-
-                setFlow({
-                    phase: 'OPENING_IG',
-                    taskKey: task.taskKey,
-                    igUrl: targetIgUrl,
-                    balBefore: balBefore,
-                    returnUrl: window.location.href
-                });
-
-                setStatus('Ouverture Instagram...');
-                await sleep(rand(700, 1100));
-                if (!canContinue(tok)) return;
-
-                setFlow({ phase: 'IN_IG' });
-                realTap(igLink);
-
-                await sleep(500);
-                if (window.location.href.includes('pr.social')) {
-                    window.location.assign(targetIgUrl);
-                }
-                return;
-            } catch (e) {
-                setStatus('Erreur temporaire');
-                await sleep(1200);
             }
+        } finally {
+            loopBusy = false;
         }
     }
-    
 
+    function startEngine(tokValue) {
+        running = true;
+        paused = false;
+        cycleToken = typeof tokValue === 'number' ? tokValue : (cycleToken + 1);
+        setFlow({ autoResume: true, paused: false });
+        if (typeof window.__ms8Render === 'function') window.__ms8Render();
+        mainLoop(cycleToken);
+    }
+    
     // ═══════════════════════════════════════════════════════════════
     // INTERFACE FLOTTANTE AUTONOME (BLEU GAMING - PAR SESSION)
     // ═══════════════════════════════════════════════════════════════
@@ -772,201 +798,201 @@
             if (old) old.remove();
             return;
         }
-        if (document.getElementById('ms8-hud')) return;
 
-        if (!document.getElementById('ms8-hud-css')) {
-            const style = document.createElement('style');
-            style.id = 'ms8-hud-css';
-            style.textContent = `
-                #ms8-hud {
-                    position: fixed;
-                    bottom: 68px;
-                    left: 50%;
-                    transform: translateX(-50%);
-                    width: 90vw;
-                    max-width: 340px;
-                    background: linear-gradient(160deg, #050c1d 0%, #0a1b42 60%, #040812 100%);
-                    border: 1.5px solid #00d4ff;
-                    border-radius: 11px;
-                    padding: 8px 10px;
-                    font-family: system-ui, -apple-system, sans-serif;
-                    color: #f0f9ff;
-                    z-index: 2147483647;
-                    box-shadow: 0 0 16px rgba(0, 212, 255, 0.35);
-                    font-size: 11px;
-                    user-select: none;
-                }
-                #ms8-hud.free-pos { transform: none; }
-                #ms8-hud.mini .ms8-body { display: none; }
-                .ms8-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; cursor: grab; touch-action: none; }
-                #ms8-hud.mini .ms8-top { margin-bottom: 0; }
-                .ms8-title { font-weight: 800; font-size: 12px; color: #fff; }
-                .ms8-badge { font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: #0c2248; border: 1px solid #38bdf8; color: #bae6fd; }
-                .ms8-badge.on { background: #0284c7; border-color: #00f0ff; color: #fff; }
-                #ms8-mini { background: #0d2752; border: 1px solid #38bdf8; color: #fff; border-radius: 5px; width: 20px; height: 18px; cursor: pointer; font-size: 11px; line-height: 1; padding: 0; }
-                .ms8-row { display: flex; gap: 6px; margin-bottom: 6px; }
-                .ms8-box { flex: 1; background: rgba(4, 12, 30, 0.85); border: 1px solid #1d4ed8; border-radius: 6px; padding: 4px 7px; }
-                .ms8-lbl { display: block; font-size: 9px; color: #7dd3fc; font-weight: 700; text-transform: uppercase; }
-                .ms8-val { font-size: 12px; font-weight: 800; color: #fff; }
-                .ms8-st { background: rgba(4, 12, 30, 0.85); border: 1px solid #0369a1; border-radius: 6px; padding: 4px 7px; font-size: 10px; color: #e0f2fe; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-                .ms8-btns { display: flex; gap: 6px; }
-                .ms8-btn { flex: 1; height: 27px; border-radius: 6px; border: 1px solid #38bdf8; font-weight: 800; font-size: 10px; cursor: pointer; text-transform: uppercase; }
-                #ms8-start { background: linear-gradient(90deg, #0284c7, #2563eb); color: #fff; }
-                #ms8-start.stop { background: #1e3a8a; color: #bae6fd; }
-                #ms8-pause { background: #1d4ed8; color: #fff; display: none; }
-                #ms8-reset { flex: 0 0 auto; padding: 0 9px; background: #0b162c; color: #7dd3fc; }
+        const pending = getFlow();
+        const hasActiveBanner = Boolean(findContinueActiveTaskButton());
+        const shouldAutoResume = Boolean((pending && pending.autoResume) || hasActiveBanner);
+
+        if (shouldAutoResume) {
+            paused = false;
+        }
+
+        if (!document.getElementById('ms8-hud')) {
+            if (!document.getElementById('ms8-hud-css')) {
+                const style = document.createElement('style');
+                style.id = 'ms8-hud-css';
+                style.textContent = `
+                    #ms8-hud {
+                        position: fixed;
+                        bottom: 68px;
+                        left: 50%;
+                        transform: translateX(-50%);
+                        width: 90vw;
+                        max-width: 340px;
+                        background: linear-gradient(160deg, #050c1d 0%, #0a1b42 60%, #040812 100%);
+                        border: 1.5px solid #00d4ff;
+                        border-radius: 11px;
+                        padding: 8px 10px;
+                        font-family: system-ui, -apple-system, sans-serif;
+                        color: #f0f9ff;
+                        z-index: 2147483647;
+                        box-shadow: 0 0 16px rgba(0, 212, 255, 0.35);
+                        font-size: 11px;
+                        user-select: none;
+                    }
+                    #ms8-hud.free-pos { transform: none; }
+                    #ms8-hud.mini .ms8-body { display: none; }
+                    .ms8-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; cursor: grab; touch-action: none; }
+                    #ms8-hud.mini .ms8-top { margin-bottom: 0; }
+                    .ms8-title { font-weight: 800; font-size: 12px; color: #fff; }
+                    .ms8-badge { font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: #0c2248; border: 1px solid #38bdf8; color: #bae6fd; }
+                    .ms8-badge.on { background: #0284c7; border-color: #00f0ff; color: #fff; }
+                    #ms8-mini { background: #0d2752; border: 1px solid #38bdf8; color: #fff; border-radius: 5px; width: 20px; height: 18px; cursor: pointer; font-size: 11px; line-height: 1; padding: 0; }
+                    .ms8-row { display: flex; gap: 6px; margin-bottom: 6px; }
+                    .ms8-box { flex: 1; background: rgba(4, 12, 30, 0.85); border: 1px solid #1d4ed8; border-radius: 6px; padding: 4px 7px; }
+                    .ms8-lbl { display: block; font-size: 9px; color: #7dd3fc; font-weight: 700; text-transform: uppercase; }
+                    .ms8-val { font-size: 12px; font-weight: 800; color: #fff; }
+                    .ms8-st { background: rgba(4, 12, 30, 0.85); border: 1px solid #0369a1; border-radius: 6px; padding: 4px 7px; font-size: 10px; color: #e0f2fe; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                    .ms8-btns { display: flex; gap: 6px; }
+                    .ms8-btn { flex: 1; height: 27px; border-radius: 6px; border: 1px solid #38bdf8; font-weight: 800; font-size: 10px; cursor: pointer; text-transform: uppercase; }
+                    #ms8-start { background: linear-gradient(90deg, #0284c7, #2563eb); color: #fff; }
+                    #ms8-start.stop { background: #1e3a8a; color: #bae6fd; }
+                    #ms8-pause { background: #1d4ed8; color: #fff; display: none; }
+                    #ms8-reset { flex: 0 0 auto; padding: 0 9px; background: #0b162c; color: #7dd3fc; }
+                `;
+                (document.head || document.documentElement).appendChild(style);
+            }
+
+            const hud = document.createElement('div');
+            hud.id = 'ms8-hud';
+            hud.innerHTML = `
+                <div class="ms8-top" id="ms8-drag">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="ms8-title">Mamy_social</span>
+                        <span class="ms8-badge" id="ms8-badge">OFF</span>
+                    </div>
+                    <button id="ms8-mini" type="button">□</button>
+                </div>
+                <div class="ms8-body">
+                    <div class="ms8-row">
+                        <div class="ms8-box"><span class="ms8-lbl">Faites</span><span class="ms8-val" id="ms8-done">0</span></div>
+                        <div class="ms8-box"><span class="ms8-lbl">Solde</span><span class="ms8-val" id="ms8-bal">$0.00</span></div>
+                    </div>
+                    <div class="ms8-st" id="ms8-st">Prêt</div>
+                    <div class="ms8-btns">
+                        <button class="ms8-btn" id="ms8-start" type="button">START</button>
+                        <button class="ms8-btn" id="ms8-pause" type="button">PAUSE</button>
+                        <button class="ms8-btn" id="ms8-reset" type="button">RESET</button>
+                    </div>
+                </div>
             `;
-            (document.head || document.documentElement).appendChild(style);
-        }
+            document.body.appendChild(hud);
 
-        const hud = document.createElement('div');
-        hud.id = 'ms8-hud';
-        hud.innerHTML = `
-            <div class="ms8-top" id="ms8-drag">
-                <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="ms8-title">Mamy_social</span>
-                    <span class="ms8-badge" id="ms8-badge">OFF</span>
-                </div>
-                <button id="ms8-mini" type="button">□</button>
-            </div>
-            <div class="ms8-body">
-                <div class="ms8-row">
-                    <div class="ms8-box"><span class="ms8-lbl">Faites</span><span class="ms8-val" id="ms8-done">0</span></div>
-                    <div class="ms8-box"><span class="ms8-lbl">Solde</span><span class="ms8-val" id="ms8-bal">$0.00</span></div>
-                </div>
-                <div class="ms8-st" id="ms8-st">Prêt</div>
-                <div class="ms8-btns">
-                    <button class="ms8-btn" id="ms8-start" type="button">START</button>
-                    <button class="ms8-btn" id="ms8-pause" type="button">PAUSE</button>
-                    <button class="ms8-btn" id="ms8-reset" type="button">RESET</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(hud);
-
-        const savedPos = loadJSON(HUD_POS_KEY, null);
-        if (savedPos && typeof savedPos.left === 'number' && typeof savedPos.top === 'number') {
-            hud.classList.add('free-pos');
-            hud.style.left = Math.max(0, Math.min(savedPos.left, window.innerWidth - 120)) + 'px';
-            hud.style.top = Math.max(0, Math.min(savedPos.top, window.innerHeight - 60)) + 'px';
-            hud.style.bottom = 'auto';
-        }
-
-        const dragEl = document.getElementById('ms8-drag');
-        let dragging = false, ox = 0, oy = 0;
-
-        function onDown(cx, cy) {
-            dragging = true;
-            hud.classList.add('free-pos');
-            const r = hud.getBoundingClientRect();
-            hud.style.left = r.left + 'px';
-            hud.style.top = r.top + 'px';
-            hud.style.bottom = 'auto';
-            ox = cx - r.left;
-            oy = cy - r.top;
-        }
-        function onMove(cx, cy) {
-            if (!dragging) return;
-            hud.style.left = Math.max(0, Math.min(cx - ox, window.innerWidth - hud.offsetWidth)) + 'px';
-            hud.style.top = Math.max(0, Math.min(cy - oy, window.innerHeight - hud.offsetHeight)) + 'px';
-        }
-        function onUp() {
-            if (!dragging) return;
-            dragging = false;
-            const r = hud.getBoundingClientRect();
-            saveJSON(HUD_POS_KEY, { left: Math.round(r.left), top: Math.round(r.top) });
-        }
-
-        dragEl.addEventListener('mousedown', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.clientX, e.clientY); });
-        document.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
-        document.addEventListener('mouseup', onUp);
-        dragEl.addEventListener('touchstart', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-        document.addEventListener('touchmove', (e) => { if (dragging) { onMove(e.touches[0].clientX, e.touches[0].clientY); e.preventDefault(); } }, { passive: false });
-        document.addEventListener('touchend', onUp);
-
-        document.getElementById('ms8-mini').addEventListener('click', (e) => {
-            e.stopPropagation();
-            hud.classList.toggle('mini');
-            e.target.textContent = hud.classList.contains('mini') ? '_' : '□';
-        });
-
-        window.__ms8Render = function () {
-            if (!isTasksPage()) {
-                hud.remove();
-                return;
+            const savedPos = loadJSON(HUD_POS_KEY, null);
+            if (savedPos && typeof savedPos.left === 'number' && typeof savedPos.top === 'number') {
+                hud.classList.add('free-pos');
+                hud.style.left = Math.max(0, Math.min(savedPos.left, window.innerWidth - 120)) + 'px';
+                hud.style.top = Math.max(0, Math.min(savedPos.top, window.innerHeight - 60)) + 'px';
+                hud.style.bottom = 'auto';
             }
-            const doneEl = document.getElementById('ms8-done');
-            const balEl = document.getElementById('ms8-bal');
-            const stEl = document.getElementById('ms8-st');
-            const badgeEl = document.getElementById('ms8-badge');
-            const startBtn = document.getElementById('ms8-start');
-            const pauseBtn = document.getElementById('ms8-pause');
 
-            if (doneEl) doneEl.textContent = String(getDoneCount());
-            if (balEl) balEl.textContent = '$' + readPrBalance().toFixed(2);
-            if (stEl) stEl.textContent = statusText;
-            if (badgeEl) {
-                badgeEl.textContent = paused ? 'PAUSE' : (running ? 'ACTIF' : 'OFF');
-                badgeEl.className = 'ms8-badge' + (running && !paused ? ' on' : '');
+            const dragEl = document.getElementById('ms8-drag');
+            let dragging = false, ox = 0, oy = 0;
+
+            function onDown(cx, cy) {
+                dragging = true;
+                hud.classList.add('free-pos');
+                const r = hud.getBoundingClientRect();
+                hud.style.left = r.left + 'px';
+                hud.style.top = r.top + 'px';
+                hud.style.bottom = 'auto';
+                ox = cx - r.left;
+                oy = cy - r.top;
             }
-            if (startBtn && pauseBtn) {
-                if (running) {
-                    startBtn.textContent = 'STOP';
-                    startBtn.classList.add('stop');
-                    pauseBtn.style.display = 'block';
-                    pauseBtn.textContent = paused ? 'GO' : 'PAUSE';
-                } else {
-                    startBtn.textContent = 'START';
-                    startBtn.classList.remove('stop');
-                    pauseBtn.style.display = 'none';
+            function onMove(cx, cy) {
+                if (!dragging) return;
+                hud.style.left = Math.max(0, Math.min(cx - ox, window.innerWidth - hud.offsetWidth)) + 'px';
+                hud.style.top = Math.max(0, Math.min(cy - oy, window.innerHeight - hud.offsetHeight)) + 'px';
+            }
+            function onUp() {
+                if (!dragging) return;
+                dragging = false;
+                const r = hud.getBoundingClientRect();
+                saveJSON(HUD_POS_KEY, { left: Math.round(r.left), top: Math.round(r.top) });
+            }
+
+            dragEl.addEventListener('mousedown', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.clientX, e.clientY); });
+            document.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
+            document.addEventListener('mouseup', onUp);
+            dragEl.addEventListener('touchstart', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+            document.addEventListener('touchmove', (e) => { if (dragging) { onMove(e.touches[0].clientX, e.touches[0].clientY); e.preventDefault(); } }, { passive: false });
+            document.addEventListener('touchend', onUp);
+
+            document.getElementById('ms8-mini').addEventListener('click', (e) => {
+                e.stopPropagation();
+                hud.classList.toggle('mini');
+                e.target.textContent = hud.classList.contains('mini') ? '_' : '□';
+            });
+
+            window.__ms8Render = function () {
+                if (!isTasksPage()) {
+                    hud.remove();
+                    return;
                 }
-            }
-        };
+                const doneEl = document.getElementById('ms8-done');
+                const balEl = document.getElementById('ms8-bal');
+                const stEl = document.getElementById('ms8-st');
+                const badgeEl = document.getElementById('ms8-badge');
+                const startBtn = document.getElementById('ms8-start');
+                const pauseBtn = document.getElementById('ms8-pause');
 
-        document.getElementById('ms8-start').addEventListener('click', () => {
-            if (!running) {
-                running = true;
-                paused = false;
-                cycleToken++;
+                if (doneEl) doneEl.textContent = String(getDoneCount());
+                if (balEl) balEl.textContent = '$' + readPrBalance().toFixed(2);
+                if (stEl) stEl.textContent = statusText;
+                if (badgeEl) {
+                    badgeEl.textContent = paused ? 'PAUSE' : (running ? 'ACTIF' : 'OFF');
+                    badgeEl.className = 'ms8-badge' + (running && !paused ? ' on' : '');
+                }
+                if (startBtn && pauseBtn) {
+                    if (running) {
+                        startBtn.textContent = 'STOP';
+                        startBtn.classList.add('stop');
+                        pauseBtn.style.display = 'block';
+                        pauseBtn.textContent = paused ? 'GO' : 'PAUSE';
+                    } else {
+                        startBtn.textContent = 'START';
+                        startBtn.classList.remove('stop');
+                        pauseBtn.style.display = 'none';
+                    }
+                }
+            };
+
+            document.getElementById('ms8-start').addEventListener('click', () => {
+                if (!running) {
+                    startEngine(cycleToken + 1);
+                } else {
+                    running = false;
+                    paused = false;
+                    cycleToken++;
+                    clearFlow();
+                    setStatus('Arrêté');
+                    window.__ms8Render();
+                }
+            });
+
+            document.getElementById('ms8-pause').addEventListener('click', () => {
+                if (!running) return;
+                paused = !paused;
                 window.__ms8Render();
-                mainLoop(cycleToken);
-            } else {
-                running = false;
-                paused = false;
-                cycleToken++;
-                clearFlow();
-                setStatus('Arrêté');
+            });
+
+            document.getElementById('ms8-reset').addEventListener('click', () => {
+                resetSessionCounters();
+                setStatus('Réinitialisé');
                 window.__ms8Render();
-            }
-        });
-
-        document.getElementById('ms8-pause').addEventListener('click', () => {
-            if (!running) return;
-            paused = !paused;
-            window.__ms8Render();
-        });
-
-        document.getElementById('ms8-reset').addEventListener('click', () => {
-            resetSessionCounters();
-            setStatus('Réinitialisé');
-            window.__ms8Render();
-        });
+            });
+        }
 
         window.__ms8Render();
 
-        const pending = getFlow();
-        if (pending && (pending.phase === 'RETURN_TO_PR' || pending.phase === 'OPENING_IG') && !running) {
-            running = true;
-            paused = false;
-            cycleToken++;
-            window.__ms8Render();
-            mainLoop(cycleToken);
+        if (shouldAutoResume && (!running || paused) && !loopBusy) {
+            startEngine(cycleToken + 1);
         }
     }
 
     function boot() {
         mountHUD();
-        setInterval(mountHUD, 2000);
+        setInterval(mountHUD, 1500);
     }
 
     if (document.body) {
