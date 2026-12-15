@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social_8Sessions
 // @namespace    http://tampermonkey.net/
-// @version      1.3
-// @description  Script autonome pour 8 sessions : clic Suivre IG, retour pr.social sans pause, reprise Tâche en cours / Continuer, Vérifier mon abonnement, fermeture (X) et tâche suivante.
+// @version      2.1
+// @description  Code complet corrigé pour 8 sessions : 1 tâche IG -> Commencer -> lien IG -> clic Suivre -> retour pr.social -> Continuer -> Vérifier mon abonnement -> fermer (X) -> tâche suivante.
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -12,29 +12,14 @@
 (function () {
     'use strict';
 
+    if (window.__MS8_BOOTED__) return;
+    window.__MS8_BOOTED__ = true;
+
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-    const textOf = (el) => (el && el.innerText ? el.innerText : (el && el.textContent ? el.textContent : '')).trim();
+    const textOf = (el) => (el && (el.innerText || el.textContent) ? (el.innerText || el.textContent) : '').trim();
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-
-    function getSessionId() {
-        try {
-            if (!window.name || !window.name.startsWith('MS8_')) {
-                window.name = 'MS8_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-            }
-            return window.name;
-        } catch (e) {
-            return 'MS8_DEFAULT';
-        }
-    }
-
-    const SID = getSessionId();
-    const STATE_KEY = 'MS8_FLOW_' + SID;
-    const FALLBACK_FLOW_KEY = 'MS8_LAST_FLOW';
-    const DONE_KEY = 'MS8_DONE_' + SID;
-    const SKIP_KEY = 'MS8_SKIP_' + SID;
-    const HUD_POS_KEY = 'MS8_HUD_POS_' + SID;
-    const TASKS_FALLBACK_URL = 'https://pr.social/tasks';
+    const TASKS_URL = 'https://pr.social/tasks';
 
     function loadJSON(key, fallback) {
         try {
@@ -60,29 +45,81 @@
         } catch (e) {}
     }
 
+    function findActiveFlowEntry() {
+        try {
+            const directName = window.name && window.name.startsWith('MS8_') ? window.name : null;
+            if (directName) {
+                const k = 'MS8_FLOW_' + directName;
+                const st = loadJSON(k, null);
+                if (st && st.ts && Date.now() - st.ts < 600000) {
+                    return { sid: directName, key: k, flow: st };
+                }
+            }
+        } catch (e) {}
+
+        let best = null;
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k || !k.startsWith('MS8_FLOW_')) continue;
+                const st = loadJSON(k, null);
+                if (!st || !st.ts || Date.now() - st.ts > 600000) continue;
+                if (!best || st.ts > best.flow.ts) {
+                    best = { sid: k.replace('MS8_FLOW_', ''), key: k, flow: st };
+                }
+            }
+        } catch (e) {}
+        return best;
+    }
+
+    function getSessionId() {
+        const active = findActiveFlowEntry();
+        if (active && active.sid) {
+            try {
+                if (!window.name || !window.name.startsWith('MS8_')) {
+                    window.name = active.sid;
+                }
+            } catch (e) {}
+            return active.sid;
+        }
+        try {
+            if (!window.name || !window.name.startsWith('MS8_')) {
+                window.name = 'MS8_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            }
+            return window.name;
+        } catch (e) {
+            return 'MS8_SESSION';
+        }
+    }
+
+    const SID = getSessionId();
+    const FLOW_KEY = 'MS8_FLOW_' + SID;
+    const DONE_KEY = 'MS8_DONE_' + SID;
+    const SKIP_KEY = 'MS8_SKIP_' + SID;
+    const HUD_POS_KEY = 'MS8_POS_' + SID;
+
     function getFlow() {
-        let st = loadJSON(STATE_KEY, null);
-        if (!st || !st.ts || Date.now() - st.ts > 600000) {
-            st = loadJSON(FALLBACK_FLOW_KEY, null);
-        }
-        if (!st || !st.ts || Date.now() - st.ts > 600000) {
-            removeKey(STATE_KEY);
-            removeKey(FALLBACK_FLOW_KEY);
-            return null;
-        }
-        return st;
+        const st = loadJSON(FLOW_KEY, null);
+        if (st && st.ts && Date.now() - st.ts <= 600000) return st;
+        const active = findActiveFlowEntry();
+        return active ? active.flow : null;
     }
 
     function setFlow(patch) {
         const prev = getFlow() || {};
-        const next = { ...prev, ...patch, paused: false, ts: Date.now() };
-        saveJSON(STATE_KEY, next);
-        saveJSON(FALLBACK_FLOW_KEY, next);
+        const next = { ...prev, ...patch, ts: Date.now() };
+        saveJSON(FLOW_KEY, next);
+        if (next.sid && next.sid !== SID) {
+            saveJSON('MS8_FLOW_' + next.sid, next);
+        }
     }
 
     function clearFlow() {
-        removeKey(STATE_KEY);
-        removeKey(FALLBACK_FLOW_KEY);
+        removeKey(FLOW_KEY);
+        const active = findActiveFlowEntry();
+        if (active && active.key) {
+            removeKey(active.key);
+        }
     }
 
     function getDoneCount() {
@@ -106,7 +143,7 @@
         saveJSON(SKIP_KEY, [...set].slice(-80));
     }
 
-    function resetSessionCounters() {
+    function resetAllSessionData() {
         setDoneCount(0);
         removeKey(SKIP_KEY);
         clearFlow();
@@ -173,27 +210,27 @@
         return true;
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    // MODULE INSTAGRAM : CLIC SUR "SUIVRE / S'ABONNER" PUIS RETOUR PR.SOCIAL
-    // ═══════════════════════════════════════════════════════════════
     const host = window.location.hostname.toLowerCase();
+    
 
+    // ═══════════════════════════════════════════════════════════════
+    // 1. MODULE INSTAGRAM : CLIC SUR "SUIVRE" + RETOUR PR.SOCIAL
+    // ═══════════════════════════════════════════════════════════════
     if (host.includes('instagram.com')) {
-        let returnedOnce = false;
+        let igReturned = false;
 
-        function goBackToPrSocial(resultStatus) {
-            if (returnedOnce) return;
-            returnedOnce = true;
+        function goBackToPr(status) {
+            if (igReturned) return;
+            igReturned = true;
 
             const flow = getFlow();
-            const backUrl = (flow && flow.returnUrl) ? flow.returnUrl : TASKS_FALLBACK_URL;
+            const backUrl = (flow && flow.returnUrl) ? flow.returnUrl : TASKS_URL;
 
             setFlow({
+                sid: (flow && flow.sid) || SID,
                 phase: 'RETURN_TO_PR',
-                autoResume: true,
-                paused: false,
-                igResult: resultStatus,
-                fromIgAt: Date.now()
+                autoRun: true,
+                igResult: status
             });
 
             try {
@@ -212,7 +249,7 @@
                             if (window.location.hostname.includes('instagram.com')) {
                                 window.location.replace(backUrl);
                             }
-                        }, 1100);
+                        }, 1200);
                     } else {
                         window.location.replace(backUrl);
                     }
@@ -222,153 +259,178 @@
             }, 350);
         }
 
-        const isFollowBtnLabel = (s) => /^(suivre|follow|s'abonner|follow back)$/i.test(norm(s));
-        const isAlreadyFollowingLabel = (s) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé)$/i.test(norm(s));
-
-        function scoreFollowCandidate(el) {
-            if (!isVisible(el) || el.closest('[role="dialog"]')) return -1;
-            const raw = textOf(el);
-            const n = norm(raw);
-            const aria = norm(el.getAttribute('aria-label') || '');
-            if (!isFollowBtnLabel(n) && !isFollowBtnLabel(aria)) return -1;
-            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return -1;
-
-            const r = el.getBoundingClientRect();
-            if (r.width < 30 || r.height < 16 || r.height > 120) return -1;
-
-            let score = 10;
-            if (r.top < window.innerHeight * 0.78) score += 20;
-            if (el.tagName === 'BUTTON') score += 15;
-            if (n === 'suivre' || n === 'follow') score += 10;
-            return score;
-        }
+        const isFollowLabel = (s) => /^(suivre|follow|s'abonner|follow back)$/i.test(norm(s));
+        const isFollowingLabel = (s) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé)$/i.test(norm(s));
 
         function findIgFollowButton() {
-            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span')];
+            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span, div')];
             let best = null;
             let bestScore = -1;
 
             for (const el of nodes) {
-                const target = (el.tagName === 'SPAN')
-                    ? (el.closest('button, div[role="button"], a[role="button"]') || el.parentElement)
-                    : el;
-                const sc = scoreFollowCandidate(target);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    best = target;
+                if (!isVisible(el) || el.closest('[role="dialog"]')) continue;
+                const n = norm(textOf(el));
+                if (!isFollowLabel(n)) continue;
+
+                const btn = el.closest('button, div[role="button"], a[role="button"]') || el;
+                if (!isVisible(btn)) continue;
+                if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+
+                const r = btn.getBoundingClientRect();
+                if (r.width < 35 || r.height < 18 || r.height > 95) continue;
+
+                let score = 10;
+                if (r.top > 70 && r.top < window.innerHeight * 0.78) score += 25;
+                if (btn.tagName === 'BUTTON' || btn.getAttribute('role') === 'button') score += 20;
+                if (r.width >= 70 && r.width <= 280) score += 15;
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = btn;
                 }
             }
             return best;
         }
 
-        function hasIgAlreadyFollowed() {
-            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')];
-            return nodes.some((el) => isVisible(el) && !el.closest('[role="dialog"]') && isAlreadyFollowingLabel(textOf(el)));
+        function hasAlreadyFollowed() {
+            const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span')];
+            return nodes.some((el) => isVisible(el) && !el.closest('[role="dialog"]') && isFollowingLabel(textOf(el)));
         }
 
-        async function runIgFollowFlow() {
+        async function runInstagramFlow() {
             const flow = getFlow();
-            if (!flow || (flow.phase !== 'IN_IG' && flow.phase !== 'OPENING_IG')) return;
+            const cameFromPr = (document.referrer || '').toLowerCase().includes('pr.social');
+            if (!flow && !cameFromPr) return;
 
-            setFlow({ phase: 'IN_IG', autoResume: true, paused: false });
-            await sleep(rand(1200, 1700));
+            setFlow({ sid: (flow && flow.sid) || SID, phase: 'IN_IG', autoRun: true });
+            await sleep(rand(1300, 1800));
 
-            const deadline = Date.now() + 8500;
+            const deadline = Date.now() + 9000;
             let btn = null;
+
             while (Date.now() < deadline) {
                 btn = findIgFollowButton();
                 if (btn) break;
-                if (hasIgAlreadyFollowed()) {
+
+                if (hasAlreadyFollowed()) {
                     await sleep(600);
-                    goBackToPrSocial('ALREADY_FOLLOWED');
+                    goBackToPr('ALREADY_FOLLOWED');
                     return;
                 }
-                const bodyN = norm(document.body ? document.body.innerText : '');
-                if (bodyN.includes("page n'est malheureusement pas disponible") || bodyN.includes("page isn't available")) {
+
+                const bodyText = norm(document.body ? document.body.innerText : '');
+                if (bodyText.includes("page n'est malheureusement pas disponible") || bodyText.includes("page isn't available")) {
                     await sleep(600);
-                    goBackToPrSocial('UNAVAILABLE');
+                    goBackToPr('UNAVAILABLE');
                     return;
                 }
-                await sleep(300);
+                await sleep(350);
             }
 
             if (btn) {
-                await sleep(rand(450, 800));
+                await sleep(rand(400, 750));
                 realTap(btn);
                 try {
-                    const innerSpan = btn.querySelector('span');
-                    if (innerSpan && isVisible(innerSpan)) {
-                        innerSpan.click();
-                    }
+                    const inner = btn.querySelector('span, div');
+                    if (inner && isVisible(inner)) inner.click();
                 } catch (e) {}
 
-                const confirmDeadline = Date.now() + 3000;
+                const checkEnd = Date.now() + 3500;
                 let confirmed = false;
-                while (Date.now() < confirmDeadline) {
+                while (Date.now() < checkEnd) {
                     await sleep(300);
-                    if (hasIgAlreadyFollowed() || isAlreadyFollowingLabel(textOf(btn))) {
+                    if (hasAlreadyFollowed() || isFollowingLabel(textOf(btn))) {
                         confirmed = true;
                         break;
                     }
                 }
-                await sleep(confirmed ? rand(900, 1300) : rand(1200, 1600));
-                goBackToPrSocial(confirmed ? 'FOLLOWED' : 'CLICKED');
+                await sleep(rand(900, 1400));
+                goBackToPr(confirmed ? 'FOLLOWED' : 'CLICKED');
                 return;
             }
 
             await sleep(500);
-            goBackToPrSocial('NO_BTN');
+            goBackToPr('NO_BTN');
         }
 
         if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', runIgFollowFlow, { once: true });
+            document.addEventListener('DOMContentLoaded', runInstagramFlow, { once: true });
         } else {
-            runIgFollowFlow();
+            runInstagramFlow();
         }
         return;
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // MODULE PR.SOCIAL : SÉLECTION 1 TÂCHE -> COMMENCER -> LIEN IG -> RETOUR (X)
+    // 2. MODULE PR.SOCIAL : BOUCLE COMPLÈTE DES TÂCHES
     // ═══════════════════════════════════════════════════════════════
     if (!host.includes('pr.social')) return;
 
     let running = false;
     let paused = false;
-    let cycleToken = 0;
+    let runId = 0;
+    let workerActive = false;
     let statusText = 'Prêt';
-    let lastAttemptedTaskKey = null;
-    let sameTaskFailCount = 0;
-    let loopBusy = false;
+    let lastTaskKey = null;
+    let sameTaskCount = 0;
 
     function isTasksPage() {
         if (/\/tasks(\/|$|\?)/i.test(window.location.pathname)) return true;
         const n = norm(document.body ? document.body.innerText : '');
-        const hasCards = n.includes('abonnement sur instagram') || n.includes("s'abonner sur instagram");
-        const isHomeOnly = n.includes('retire possible à partir de') || n.includes('7 derniers jours');
-        return hasCards && !isHomeOnly;
+        return n.includes('abonnement sur instagram') || n.includes("s'abonner sur instagram") || n.includes('tâche en cours');
     }
 
-    function readPrBalance() {
+    function readBalance() {
         const txt = document.body ? document.body.innerText : '';
         const m = txt.match(/Aujourd['’']hui\s*\$?([\d.]+)/i) || txt.match(/\$([\d.]+)/);
         return m ? parseFloat(m[1]) || 0 : 0;
     }
 
+    function renderHUD() {
+        const doneEl = document.getElementById('ms8-done');
+        const balEl = document.getElementById('ms8-bal');
+        const stEl = document.getElementById('ms8-st');
+        const badgeEl = document.getElementById('ms8-badge');
+        const startBtn = document.getElementById('ms8-start');
+        const pauseBtn = document.getElementById('ms8-pause');
+
+        if (doneEl) doneEl.textContent = String(getDoneCount());
+        if (balEl) balEl.textContent = '$' + readBalance().toFixed(2);
+        if (stEl) stEl.textContent = statusText;
+        if (badgeEl) {
+            badgeEl.textContent = paused ? 'PAUSE' : (running ? 'ACTIF' : 'OFF');
+            badgeEl.className = 'ms8-badge' + (running && !paused ? ' on' : '');
+        }
+        if (startBtn && pauseBtn) {
+            if (running) {
+                startBtn.textContent = 'STOP';
+                startBtn.classList.add('stop');
+                pauseBtn.style.display = 'block';
+                pauseBtn.textContent = paused ? 'GO' : 'PAUSE';
+            } else {
+                startBtn.textContent = 'START';
+                startBtn.classList.remove('stop');
+                pauseBtn.style.display = 'none';
+            }
+        }
+    }
+
     function setStatus(msg) {
         statusText = msg;
-        if (typeof window.__ms8Render === 'function') window.__ms8Render();
+        renderHUD();
     }
 
-    function canContinue(tok) {
-        return running && !paused && tok === cycleToken && isTasksPage();
+    function alive(id) {
+        return running && id === runId;
     }
 
-    async function waitStep(ms, label, tok) {
+    async function waitStep(ms, label, id) {
         const end = Date.now() + ms;
-        while (Date.now() < end && running && tok === cycleToken && isTasksPage()) {
+        while (Date.now() < end && alive(id)) {
             if (paused) {
-                paused = false;
+                setStatus('En pause');
+                await sleep(400);
+                continue;
             }
             const rem = Math.max(1, Math.ceil((end - Date.now()) / 1000));
             setStatus(`${label} (${rem}s)`);
@@ -377,9 +439,9 @@
     }
 
     function getTaskModal() {
-        const candidates = [...document.querySelectorAll('.tk-m, [role="dialog"], [aria-modal="true"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"]')];
-        for (let i = candidates.length - 1; i >= 0; i--) {
-            const el = candidates[i];
+        const nodes = [...document.querySelectorAll('.tk-m, [role="dialog"], [aria-modal="true"], div[class*="modal"], div[class*="sheet"], div[class*="drawer"]')];
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const el = nodes[i];
             if (!isVisible(el) || el.id === 'ms8-hud' || el.closest('#ms8-hud')) continue;
             const n = norm(textOf(el));
             if (!n || n.length > 2600) continue;
@@ -393,16 +455,16 @@
                 return el;
             }
         }
-        const startBtn = document.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"]');
-        if (startBtn && isVisible(startBtn) && !startBtn.closest('#ms8-hud')) {
-            return startBtn.closest('div[class*="modal"], div[class*="sheet"], div[class*="drawer"], .tk-m') || startBtn.parentElement;
+        const btn = document.querySelector('button[data-go="start"], button[data-go="apicheck"], a[data-go="do-open"]');
+        if (btn && isVisible(btn) && !btn.closest('#ms8-hud')) {
+            return btn.closest('div[class*="modal"], div[class*="sheet"], div[class*="drawer"], .tk-m') || btn.parentElement;
         }
         return null;
     }
 
-    async function waitForModal(maxMs, tok) {
-        const start = Date.now();
-        while (Date.now() - start < maxMs && canContinue(tok)) {
+    async function waitModal(maxMs, id) {
+        const end = Date.now() + maxMs;
+        while (Date.now() < end && alive(id)) {
             const m = getTaskModal();
             if (m) return m;
             await sleep(200);
@@ -410,109 +472,83 @@
         return null;
     }
 
-    function clickModalCloseX() {
-        const modal = getTaskModal() || document;
-        const closeBtn =
-            modal.querySelector('button[data-action="close"]') ||
-            [...modal.querySelectorAll('button, div[role="button"], span, a')].find((el) => {
+    function closeModalX() {
+        const scope = getTaskModal() || document;
+        const btn =
+            scope.querySelector('button[data-action="close"]') ||
+            [...scope.querySelectorAll('button, div[role="button"], span, a')].find((el) => {
                 if (!isVisible(el) || el.closest('#ms8-hud')) return false;
                 const t = textOf(el);
                 const aria = norm(el.getAttribute('aria-label') || '');
                 const cls = norm(el.className || '');
                 return t === '×' || t === '✕' || t === 'X' || aria.includes('close') || aria.includes('fermer') || cls.includes('close');
             });
-        if (closeBtn) {
-            return realTap(closeBtn);
-        }
-        return false;
+        return btn ? realTap(btn) : false;
     }
 
-    function clickNextTaskOrClose() {
-        if (getTaskModal() && clickModalCloseX()) {
-            return true;
-        }
-        const btns = [...document.querySelectorAll('button, a, div[role="button"]')].filter((el) => isVisible(el) && !el.closest('#ms8-hud'));
-        const nextBtn = btns.find((el) => {
+    function findContinueBannerBtn() {
+        const all = [...document.querySelectorAll('button, a, div[role="button"], span')];
+        for (const el of all) {
+            if (!isVisible(el) || el.closest('#ms8-hud')) continue;
             const n = norm(textOf(el));
-            return n === 'prochaine tâche' || n === 'tâche suivante' || n === 'next task';
-        });
-        if (nextBtn) {
-            return realTap(nextBtn);
+            if (n === 'continuer' || n === 'continue') {
+                return el.closest('button, a, div[role="button"]') || el;
+            }
         }
-        return false;
+        return null;
     }
 
-    function findStartButton() {
+    function findStartBtn() {
         const scope = getTaskModal() || document;
         const explicit = scope.querySelector('button[data-go="start"]');
         if (explicit && isVisible(explicit)) return explicit;
 
-        const btns = [...scope.querySelectorAll('button, div[role="button"], a[role="button"]')];
-        return btns.find((el) => {
+        return [...scope.querySelectorAll('button, div[role="button"], a[role="button"]')].find((el) => {
             if (!isVisible(el) || el.closest('#ms8-hud')) return false;
             const n = norm(textOf(el));
             return n.startsWith('commencer') || n === 'start';
         }) || null;
     }
 
-    function findVerifyButton() {
+    function findVerifyBtn() {
         const scope = getTaskModal() || document;
         const explicit = scope.querySelector('button[data-go="apicheck"]');
         if (explicit && isVisible(explicit)) return explicit;
 
-        const btns = [...scope.querySelectorAll('button, div[role="button"]')];
-        return btns.find((el) => {
+        return [...scope.querySelectorAll('button, div[role="button"]')].find((el) => {
             if (!isVisible(el) || el.closest('#ms8-hud')) return false;
             const n = norm(textOf(el));
             return n.includes('vérifier') || n.includes('verify');
         }) || null;
     }
 
-    function findContinueActiveTaskButton() {
-        const nodes = [...document.querySelectorAll('button, a, div[role="button"], span')];
-        for (const el of nodes) {
-            if (!isVisible(el) || el.closest('#ms8-hud')) continue;
-            const n = norm(textOf(el));
-            if (n === 'continuer' || n === 'continue') {
-                const wrap = el.closest('button, a, div[role="button"]') || el;
-                const wrapText = norm(textOf(wrap.parentElement || wrap));
-                if (wrapText.includes('tâche en cours') || wrapText.includes('abonnement sur instagram') || n === 'continuer' || n === 'continue') {
-                    return wrap;
-                }
-            }
-        }
-        return null;
-    }
-
-    function findInstagramTaskLink() {
+    function findIgLink() {
         const scope = getTaskModal() || document;
         const explicit = scope.querySelector('a[data-go="do-open"]');
         if (explicit && isVisible(explicit) && explicit.href) return explicit;
 
-        const links = [...scope.querySelectorAll('a[href]')];
-        return links.find((a) => {
+        return [...scope.querySelectorAll('a[href]')].find((a) => {
             if (!isVisible(a) || a.closest('#ms8-hud')) return false;
-            const h = (a.href || '').toLowerCase();
-            return h.includes('instagram.com');
+            return (a.href || '').toLowerCase().includes('instagram.com');
         }) || null;
     }
 
-    async function waitForInstagramLink(maxMs, tok) {
-        const start = Date.now();
-        while (Date.now() - start < maxMs && canContinue(tok)) {
-            const a = findInstagramTaskLink();
+    async function waitIgLink(maxMs, id) {
+        const end = Date.now() + maxMs;
+        while (Date.now() < end && alive(id)) {
+            const a = findIgLink();
             if (a && a.href) return a;
             await sleep(250);
         }
         return null;
     }
 
-    function pickSingleInstagramTask() {
+    function pickOneInstagramTask() {
         const skipped = getSkippedSet();
         const scope = document.querySelector('#app, main') || document.body;
         const nodes = [...scope.querySelectorAll('button, div[role="button"], a, li, div')];
 
-        const candidates = [];
+        const list = [];
         const seen = new Set();
 
         for (const el of nodes) {
@@ -520,65 +556,62 @@
             const raw = textOf(el);
             const n = norm(raw);
             if (n.length < 12 || n.length > 360) continue;
+            if (n.includes('tâche en cours')) continue;
 
-            const igMatches = n.match(/(?:abonnement|s'abonner)\s+sur\s+instagram/g) || [];
-            if (igMatches.length !== 1) continue;
+            const matches = n.match(/(?:abonnement|s'abonner)\s+sur\s+instagram/g) || [];
+            if (matches.length !== 1) continue;
             if (n.includes('tiktok') || n.includes('youtube') || n.includes('telegram') || n.includes('commentaire')) continue;
 
-            const handleMatch = raw.match(/@[a-zA-Z0-9._]+/);
-            const taskKey = handleMatch ? handleMatch[0].toLowerCase() : n.slice(0, 60);
-            if (seen.has(taskKey)) continue;
+            const handle = raw.match(/@[a-zA-Z0-9._]+/);
+            const taskKey = handle ? handle[0].toLowerCase() : n.slice(0, 60);
+            if (seen.has(taskKey) || skipped.has(taskKey)) continue;
             seen.add(taskKey);
 
-            if (skipped.has(taskKey)) continue;
-
-            const childIgCount = [...el.querySelectorAll('div, a, button, li')].filter((ch) => {
+            const hasChildCard = [...el.querySelectorAll('div, a, button, li')].some((ch) => {
                 const cn = norm(textOf(ch));
                 return cn.length >= 12 && cn.length <= 360 && ((cn.match(/(?:abonnement|s'abonner)\s+sur\s+instagram/g) || []).length === 1);
-            }).length;
-            if (childIgCount > 0) continue;
+            });
+            if (hasChildCard) continue;
 
-            const placesMatch = n.match(/places?\s*[:·]?\s*([\d\s,]+)/i);
-            const places = placesMatch ? parseInt(placesMatch[1].replace(/[\s,]/g, ''), 10) || 0 : 0;
+            const pm = n.match(/places?\s*[:·]?\s*([\d\s,]+)/i);
+            const places = pm ? parseInt(pm[1].replace(/[\s,]/g, ''), 10) || 0 : 0;
 
-            candidates.push({ el, taskKey, places });
+            list.push({ el, taskKey, places });
         }
-
-        if (candidates.length === 0) return null;
-        candidates.sort((a, b) => b.places - a.places);
-        return candidates[0];
+        
+        if (!list.length) return null;
+        list.sort((a, b) => b.places - a.places);
+        return list[0];
     }
 
-    async function openTaskCard(taskObj, tok) {
+    async function openCard(taskObj, id) {
         const card = taskObj.el;
-        const innerInteractive = card.querySelector('button, a, [role="button"]');
         const targets = [];
-
-        if (innerInteractive && isVisible(innerInteractive)) targets.push(innerInteractive);
-        const titleEl = [...card.querySelectorAll('span, div, p, b, strong')].find((x) => isVisible(x) && norm(textOf(x)).includes('abonnement sur instagram'));
-        if (titleEl) targets.push(titleEl);
+        const inner = card.querySelector('button, a, [role="button"]');
+        if (inner && isVisible(inner)) targets.push(inner);
+        const title = [...card.querySelectorAll('span, div, p, b, strong')].find((x) => isVisible(x) && norm(textOf(x)).includes('abonnement sur instagram'));
+        if (title) targets.push(title);
         targets.push(card);
 
         for (const t of targets) {
-            if (!canContinue(tok)) return null;
+            if (!alive(id)) return null;
             realTap(t);
-            const modal = await waitForModal(1100, tok);
+            const modal = await waitModal(1100, id);
             if (modal) return modal;
         }
         return null;
     }
 
-    function installWindowOpenHook() {
-        if (window.__ms8WinOpenHooked) return;
-        window.__ms8WinOpenHooked = true;
+    if (!window.__ms8OpenHooked) {
+        window.__ms8OpenHooked = true;
         const origOpen = window.open;
         window.open = function (url) {
             const flow = getFlow();
-            if (flow && (flow.phase === 'OPENING_IG' || flow.autoResume) && url) {
+            if (flow && flow.autoRun && url) {
                 try {
-                    const absUrl = new URL(String(url), window.location.href).href;
-                    setFlow({ phase: 'IN_IG', autoResume: true, paused: false, igUrl: absUrl, returnUrl: window.location.href });
-                    window.location.assign(absUrl);
+                    const abs = new URL(String(url), window.location.href).href;
+                    setFlow({ sid: SID, phase: 'IN_IG', autoRun: true, igUrl: abs, returnUrl: window.location.href });
+                    window.location.assign(abs);
                     return window;
                 } catch (e) {}
             }
@@ -586,225 +619,219 @@
         };
     }
 
-    installWindowOpenHook();
-
-    async function handleReturnFromInstagram(tok) {
+    async function handleActiveOrReturnedTask(id) {
         const flow = getFlow();
-        const hasActiveBanner = Boolean(findContinueActiveTaskButton());
-        if (!flow && !hasActiveBanner) return;
-        if (flow && !['RETURN_TO_PR', 'OPENING_IG', 'IN_IG'].includes(flow.phase) && !hasActiveBanner) return;
+        const contBtn = findContinueBannerBtn();
+        if (!flow && !contBtn) return;
 
         paused = false;
         running = true;
 
-        const finishedTaskKey = flow && flow.taskKey ? flow.taskKey : null;
-        const balBefore = flow && typeof flow.balBefore === 'number' ? flow.balBefore : readPrBalance();
+        const finishedKey = flow && flow.taskKey ? flow.taskKey : null;
+        const balBefore = flow && typeof flow.balBefore === 'number' ? flow.balBefore : readBalance();
         clearFlow();
 
-        setStatus('Retour pr.social...');
-        await sleep(1100);
-        if (!canContinue(tok)) return;
+        setStatus('Reprise tâche en cours...');
+        await sleep(900);
+        if (!alive(id)) return;
 
-        if (!getTaskModal()) {
-            const contBtn = findContinueActiveTaskButton();
-            if (contBtn) {
-                setStatus('Clic Continuer tâche...');
-                realTap(contBtn);
-                await waitForModal(2400, tok);
-                if (!canContinue(tok)) return;
-            }
+        if (!getTaskModal() && contBtn) {
+            setStatus('Clic Continuer');
+            realTap(contBtn);
+            await waitModal(2400, id);
+            if (!alive(id)) return;
         }
 
-        const verifyBtn = findVerifyButton();
+        const verifyBtn = findVerifyBtn();
         if (verifyBtn) {
-            setStatus('Clic Vérifier abonnement...');
-            await sleep(rand(900, 1400));
-            if (!canContinue(tok)) return;
+            setStatus('Clic Vérifier abonnement');
+            await sleep(rand(800, 1200));
+            if (!alive(id)) return;
             realTap(verifyBtn);
             await sleep(rand(1700, 2300));
         }
 
-        const balAfter = readPrBalance();
-        const modalAfter = getTaskModal();
-        const modalNorm = norm(modalAfter ? textOf(modalAfter) : '');
-        const pageNorm = norm(document.body ? document.body.innerText : '');
-        const accepted =
+        const balAfter = readBalance();
+        const modal = getTaskModal();
+        const mText = norm(modal ? textOf(modal) : '');
+        const pText = norm(document.body ? document.body.innerText : '');
+
+        const ok =
             balAfter > balBefore ||
-            modalNorm.includes('en vérification') ||
-            modalNorm.includes('envoyée pour vérification') ||
-            pageNorm.includes('envoyée pour vérification') ||
+            mText.includes('en vérification') ||
+            mText.includes('envoyée pour vérification') ||
+            pText.includes('envoyée pour vérification') ||
             (flow && (flow.igResult === 'FOLLOWED' || flow.igResult === 'ALREADY_FOLLOWED' || flow.igResult === 'CLICKED'));
 
-        if (accepted) {
+        if (ok) {
             setDoneCount(getDoneCount() + 1);
-            sameTaskFailCount = 0;
-        } else if (finishedTaskKey) {
-            addSkippedTask(finishedTaskKey);
+            sameTaskCount = 0;
+        } else if (finishedKey) {
+            addSkippedTask(finishedKey);
         }
 
-        if (typeof window.__ms8Render === 'function') window.__ms8Render();
-
-        setStatus('Fermeture (X) -> liste...');
-        await sleep(rand(900, 1300));
-        if (!canContinue(tok)) return;
-        clickNextTaskOrClose();
+        renderHUD();
+        setStatus('Fermeture (X) -> liste');
         await sleep(rand(800, 1200));
+        if (!alive(id)) return;
+        closeModalX();
+        await sleep(rand(800, 1100));
     }
 
-    async function mainLoop(tok) {
-        if (loopBusy) return;
-        loopBusy = true;
+    async function runLoop(id) {
+        if (workerActive) return;
+        workerActive = true;
 
         try {
             if (!isTasksPage()) {
                 setStatus("Ouvre l'onglet Tâches");
+                running = false;
+                renderHUD();
                 return;
             }
 
-            await handleReturnFromInstagram(tok);
-            if (!canContinue(tok)) return;
+            await handleActiveOrReturnedTask(id);
 
-            let emptyTries = 0;
+            let emptyCount = 0;
 
-            while (canContinue(tok)) {
+            while (alive(id)) {
                 try {
-                    if (getTaskModal()) {
-                        const vBtn = findVerifyButton();
-                        if (vBtn && norm(textOf(vBtn)).includes('vérifier')) {
-                            realTap(vBtn);
-                            await sleep(1400);
-                        }
-                        clickModalCloseX();
-                        await sleep(900);
-                    }
-
-                    await waitStep(rand(1200, 1700), 'Recherche tâche IG', tok);
-                    if (!canContinue(tok)) return;
-
-                    const task = pickSingleInstagramTask();
-                    if (!task) {
-                        emptyTries++;
-                        if (emptyTries >= 4) {
-                            setStatus('Aucune tâche IG disponible');
-                            await sleep(2500);
-                            emptyTries = 0;
-                        } else {
-                            await sleep(1200);
-                        }
+                    if (paused) {
+                        setStatus('En pause');
+                        await sleep(400);
                         continue;
                     }
 
-                    emptyTries = 0;
+                    if (getTaskModal()) {
+                        const v = findVerifyBtn();
+                        if (v) {
+                            realTap(v);
+                            await sleep(1400);
+                        }
+                        closeModalX();
+                        await sleep(800);
+                    }
 
-                    if (task.taskKey === lastAttemptedTaskKey) {
-                        sameTaskFailCount++;
-                        if (sameTaskFailCount >= 2) {
+                    await waitStep(rand(1100, 1600), 'Recherche tâche IG', id);
+                    if (!alive(id)) break;
+
+                    const task = pickOneInstagramTask();
+                    if (!task) {
+                        emptyCount++;
+                        setStatus(emptyCount >= 4 ? 'Aucune tâche IG dispo' : 'Actualisation liste...');
+                        await sleep(emptyCount >= 4 ? 2500 : 1200);
+                        if (emptyCount >= 4) emptyCount = 0;
+                        continue;
+                    }
+
+                    emptyCount = 0;
+
+                    if (task.taskKey === lastTaskKey) {
+                        sameTaskCount++;
+                        if (sameTaskCount >= 2) {
                             addSkippedTask(task.taskKey);
-                            sameTaskFailCount = 0;
+                            sameTaskCount = 0;
                             continue;
                         }
                     } else {
-                        lastAttemptedTaskKey = task.taskKey;
-                        sameTaskFailCount = 0;
+                        lastTaskKey = task.taskKey;
+                        sameTaskCount = 0;
                     }
 
                     setStatus(`Ouverture ${task.taskKey}`);
-                    const modal = await openTaskCard(task, tok);
-                    if (!canContinue(tok)) return;
+                    const modal = await openCard(task, id);
+                    if (!alive(id)) break;
 
                     if (!modal) {
                         addSkippedTask(task.taskKey);
                         continue;
                     }
 
-                    const modalN = norm(textOf(modal));
-                    if (modalN.includes('toutes les places sont prises')) {
+                    if (norm(textOf(modal)).includes('toutes les places sont prises')) {
                         addSkippedTask(task.taskKey);
-                        clickModalCloseX();
-                        await sleep(800);
+                        closeModalX();
+                        await sleep(700);
                         continue;
                     }
 
-                    const startBtn = findStartButton();
+                    const startBtn = findStartBtn();
                     if (startBtn) {
                         setStatus('Clic Commencer');
-                        await sleep(rand(1000, 1500));
-                        if (!canContinue(tok)) return;
+                        await sleep(rand(900, 1400));
+                        if (!alive(id)) break;
                         realTap(startBtn);
-                        await sleep(rand(1200, 1700));
+                        await sleep(rand(1100, 1600));
                     }
 
                     setStatus('Récupération lien IG');
-                    const igLink = await waitForInstagramLink(4500, tok);
-                    if (!canContinue(tok)) return;
+                    const igLink = await waitIgLink(4500, id);
+                    if (!alive(id)) break;
 
                     if (!igLink || !igLink.href) {
                         addSkippedTask(task.taskKey);
-                        clickModalCloseX();
-                        await sleep(800);
+                        closeModalX();
+                        await sleep(700);
                         continue;
                     }
 
-                    const targetIgUrl = igLink.href;
-                    const balBefore = readPrBalance();
-
+                    const targetUrl = igLink.href;
                     setFlow({
-                        phase: 'OPENING_IG',
-                        autoResume: true,
-                        paused: false,
+                        sid: SID,
+                        phase: 'IN_IG',
+                        autoRun: true,
                         taskKey: task.taskKey,
-                        igUrl: targetIgUrl,
-                        balBefore: balBefore,
+                        igUrl: targetUrl,
+                        balBefore: readBalance(),
                         returnUrl: window.location.href
                     });
 
                     setStatus('Ouverture Instagram...');
-                    await sleep(rand(700, 1100));
-                    if (!canContinue(tok)) return;
+                    await sleep(rand(600, 1000));
+                    if (!alive(id)) break;
 
-                    setFlow({ phase: 'IN_IG', autoResume: true, paused: false });
                     realTap(igLink);
-
                     await sleep(500);
                     if (window.location.href.includes('pr.social')) {
-                        window.location.assign(targetIgUrl);
+                        window.location.assign(targetUrl);
                     }
-                    return;
+                    break;
                 } catch (e) {
-                    setStatus('Erreur temporaire');
+                    setStatus('Nouvel essai...');
                     await sleep(1200);
                 }
             }
         } finally {
-            loopBusy = false;
+            workerActive = false;
         }
     }
 
-    function startEngine(tokValue) {
+    function startBot() {
         running = true;
         paused = false;
-        cycleToken = typeof tokValue === 'number' ? tokValue : (cycleToken + 1);
-        setFlow({ autoResume: true, paused: false });
-        if (typeof window.__ms8Render === 'function') window.__ms8Render();
-        mainLoop(cycleToken);
+        runId++;
+        setFlow({ sid: SID, autoRun: true });
+        renderHUD();
+        runLoop(runId);
+    }
+
+    function stopBot() {
+        running = false;
+        paused = false;
+        runId++;
+        clearFlow();
+        setStatus('Arrêté');
     }
     
     // ═══════════════════════════════════════════════════════════════
-    // INTERFACE FLOTTANTE AUTONOME (BLEU GAMING - PAR SESSION)
+    // 3. PANNEAU FLOTTANT BLEU GAMING (ISOLÉ PAR SESSION)
     // ═══════════════════════════════════════════════════════════════
-    function mountHUD() {
-        if (!document.body || !isTasksPage()) {
+    function ensureHUD() {
+        if (!document.body) return;
+
+        if (!isTasksPage()) {
             const old = document.getElementById('ms8-hud');
             if (old) old.remove();
             return;
-        }
-
-        const pending = getFlow();
-        const hasActiveBanner = Boolean(findContinueActiveTaskButton());
-        const shouldAutoResume = Boolean((pending && pending.autoResume) || hasActiveBanner);
-
-        if (shouldAutoResume) {
-            paused = false;
         }
 
         if (!document.getElementById('ms8-hud')) {
@@ -878,18 +905,18 @@
             `;
             document.body.appendChild(hud);
 
-            const savedPos = loadJSON(HUD_POS_KEY, null);
-            if (savedPos && typeof savedPos.left === 'number' && typeof savedPos.top === 'number') {
+            const pos = loadJSON(HUD_POS_KEY, null);
+            if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') {
                 hud.classList.add('free-pos');
-                hud.style.left = Math.max(0, Math.min(savedPos.left, window.innerWidth - 120)) + 'px';
-                hud.style.top = Math.max(0, Math.min(savedPos.top, window.innerHeight - 60)) + 'px';
+                hud.style.left = Math.max(0, Math.min(pos.left, window.innerWidth - 120)) + 'px';
+                hud.style.top = Math.max(0, Math.min(pos.top, window.innerHeight - 60)) + 'px';
                 hud.style.bottom = 'auto';
             }
 
-            const dragEl = document.getElementById('ms8-drag');
+            const drag = document.getElementById('ms8-drag');
             let dragging = false, ox = 0, oy = 0;
 
-            function onDown(cx, cy) {
+            function down(cx, cy) {
                 dragging = true;
                 hud.classList.add('free-pos');
                 const r = hud.getBoundingClientRect();
@@ -899,24 +926,24 @@
                 ox = cx - r.left;
                 oy = cy - r.top;
             }
-            function onMove(cx, cy) {
+            function move(cx, cy) {
                 if (!dragging) return;
                 hud.style.left = Math.max(0, Math.min(cx - ox, window.innerWidth - hud.offsetWidth)) + 'px';
                 hud.style.top = Math.max(0, Math.min(cy - oy, window.innerHeight - hud.offsetHeight)) + 'px';
             }
-            function onUp() {
+            function up() {
                 if (!dragging) return;
                 dragging = false;
                 const r = hud.getBoundingClientRect();
                 saveJSON(HUD_POS_KEY, { left: Math.round(r.left), top: Math.round(r.top) });
             }
 
-            dragEl.addEventListener('mousedown', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.clientX, e.clientY); });
-            document.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
-            document.addEventListener('mouseup', onUp);
-            dragEl.addEventListener('touchstart', (e) => { if (e.target.id !== 'ms8-mini') onDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-            document.addEventListener('touchmove', (e) => { if (dragging) { onMove(e.touches[0].clientX, e.touches[0].clientY); e.preventDefault(); } }, { passive: false });
-            document.addEventListener('touchend', onUp);
+            drag.addEventListener('mousedown', (e) => { if (e.target.id !== 'ms8-mini') down(e.clientX, e.clientY); });
+            document.addEventListener('mousemove', (e) => move(e.clientX, e.clientY));
+            document.addEventListener('mouseup', up);
+            drag.addEventListener('touchstart', (e) => { if (e.target.id !== 'ms8-mini') down(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+            document.addEventListener('touchmove', (e) => { if (dragging) { move(e.touches[0].clientX, e.touches[0].clientY); e.preventDefault(); } }, { passive: false });
+            document.addEventListener('touchend', up);
 
             document.getElementById('ms8-mini').addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -924,80 +951,43 @@
                 e.target.textContent = hud.classList.contains('mini') ? '_' : '□';
             });
 
-            window.__ms8Render = function () {
-                if (!isTasksPage()) {
-                    hud.remove();
-                    return;
-                }
-                const doneEl = document.getElementById('ms8-done');
-                const balEl = document.getElementById('ms8-bal');
-                const stEl = document.getElementById('ms8-st');
-                const badgeEl = document.getElementById('ms8-badge');
-                const startBtn = document.getElementById('ms8-start');
-                const pauseBtn = document.getElementById('ms8-pause');
-
-                if (doneEl) doneEl.textContent = String(getDoneCount());
-                if (balEl) balEl.textContent = '$' + readPrBalance().toFixed(2);
-                if (stEl) stEl.textContent = statusText;
-                if (badgeEl) {
-                    badgeEl.textContent = paused ? 'PAUSE' : (running ? 'ACTIF' : 'OFF');
-                    badgeEl.className = 'ms8-badge' + (running && !paused ? ' on' : '');
-                }
-                if (startBtn && pauseBtn) {
-                    if (running) {
-                        startBtn.textContent = 'STOP';
-                        startBtn.classList.add('stop');
-                        pauseBtn.style.display = 'block';
-                        pauseBtn.textContent = paused ? 'GO' : 'PAUSE';
-                    } else {
-                        startBtn.textContent = 'START';
-                        startBtn.classList.remove('stop');
-                        pauseBtn.style.display = 'none';
-                    }
-                }
-            };
-
             document.getElementById('ms8-start').addEventListener('click', () => {
                 if (!running) {
-                    startEngine(cycleToken + 1);
+                    startBot();
                 } else {
-                    running = false;
-                    paused = false;
-                    cycleToken++;
-                    clearFlow();
-                    setStatus('Arrêté');
-                    window.__ms8Render();
+                    stopBot();
                 }
             });
 
             document.getElementById('ms8-pause').addEventListener('click', () => {
                 if (!running) return;
                 paused = !paused;
-                window.__ms8Render();
+                renderHUD();
             });
 
             document.getElementById('ms8-reset').addEventListener('click', () => {
-                resetSessionCounters();
+                resetAllSessionData();
                 setStatus('Réinitialisé');
-                window.__ms8Render();
             });
         }
 
-        window.__ms8Render();
+        renderHUD();
 
-        if (shouldAutoResume && (!running || paused) && !loopBusy) {
-            startEngine(cycleToken + 1);
+        const flow = getFlow();
+        const hasContinue = Boolean(findContinueBannerBtn());
+        if (((flow && flow.autoRun) || hasContinue) && !running && !workerActive) {
+            startBot();
         }
     }
 
-    function boot() {
-        mountHUD();
-        setInterval(mountHUD, 1500);
+    function init() {
+        ensureHUD();
+        setInterval(ensureHUD, 1500);
     }
 
     if (document.body) {
-        boot();
+        init();
     } else {
-        document.addEventListener('DOMContentLoaded', boot, { once: true });
+        document.addEventListener('DOMContentLoaded', init, { once: true });
     }
 })();
