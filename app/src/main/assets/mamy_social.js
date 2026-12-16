@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social_8Sessions
 // @namespace    http://tampermonkey.net/
-// @version      2.1
-// @description  Code complet corrigé pour 8 sessions : 1 tâche IG -> Commencer -> lien IG -> clic Suivre -> retour pr.social -> Continuer -> Vérifier mon abonnement -> fermer (X) -> tâche suivante.
+// @version      2.2
+// @description  Correction clic Suivre sur Instagram + retour direct vers pr.social/tasks pour 8 sessions isolées.
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -211,20 +211,28 @@
     }
 
     const host = window.location.hostname.toLowerCase();
-    
 
     // ═══════════════════════════════════════════════════════════════
-    // 1. MODULE INSTAGRAM : CLIC SUR "SUIVRE" + RETOUR PR.SOCIAL
+    // 1. MODULE INSTAGRAM : CLIC SUR "SUIVRE" + RETOUR DIRECT PR.SOCIAL
     // ═══════════════════════════════════════════════════════════════
     if (host.includes('instagram.com')) {
         let igReturned = false;
+
+        function isIgProfilePath() {
+            const p = window.location.pathname.replace(/\/+$/, '');
+            if (!p || p === '') return false;
+            const excluded = /^\/(accounts|explore|reels|direct|stories|p|tv|reel|legal|about|developer|privacy|terms)(\/|$)/i;
+            return !excluded.test(p);
+        }
 
         function goBackToPr(status) {
             if (igReturned) return;
             igReturned = true;
 
             const flow = getFlow();
-            const backUrl = (flow && flow.returnUrl) ? flow.returnUrl : TASKS_URL;
+            const backUrl = (flow && flow.returnUrl && flow.returnUrl.includes('pr.social'))
+                ? flow.returnUrl
+                : TASKS_URL;
 
             setFlow({
                 sid: (flow && flow.sid) || SID,
@@ -237,30 +245,24 @@
                 if (window.opener && !window.opener.closed) {
                     try { window.opener.focus(); } catch (e) {}
                     window.close();
-                    return;
                 }
             } catch (e) {}
 
+            try {
+                window.location.replace(backUrl);
+            } catch (e) {
+                window.location.href = backUrl;
+            }
+
             setTimeout(() => {
-                try {
-                    if (window.history.length > 1 && document.referrer && document.referrer.includes('pr.social')) {
-                        window.history.back();
-                        setTimeout(() => {
-                            if (window.location.hostname.includes('instagram.com')) {
-                                window.location.replace(backUrl);
-                            }
-                        }, 1200);
-                    } else {
-                        window.location.replace(backUrl);
-                    }
-                } catch (e) {
-                    window.location.replace(backUrl);
+                if (window.location.hostname.includes('instagram.com')) {
+                    window.location.href = backUrl;
                 }
-            }, 350);
+            }, 900);
         }
 
-        const isFollowLabel = (s) => /^(suivre|follow|s'abonner|follow back)$/i.test(norm(s));
-        const isFollowingLabel = (s) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé)$/i.test(norm(s));
+        const isFollowLabel = (s) => /^(suivre|follow|s'abonner|follow back|suivre en retour)$/i.test(norm(s));
+        const isFollowingLabel = (s) => /^(abonné\(e\)|abonnée|abonné|suivi\(e\)|suivie|suivi|following|requested|demandé|demande envoyée)$/i.test(norm(s));
 
         function findIgFollowButton() {
             const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span, div')];
@@ -277,12 +279,13 @@
                 if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
 
                 const r = btn.getBoundingClientRect();
-                if (r.width < 35 || r.height < 18 || r.height > 95) continue;
+                if (r.width < 32 || r.height < 18 || r.height > 95) continue;
 
                 let score = 10;
-                if (r.top > 70 && r.top < window.innerHeight * 0.78) score += 25;
-                if (btn.tagName === 'BUTTON' || btn.getAttribute('role') === 'button') score += 20;
-                if (r.width >= 70 && r.width <= 280) score += 15;
+                if (r.top > 60 && r.top < window.innerHeight * 0.85) score += 30;
+                if (btn.tagName === 'BUTTON' || btn.getAttribute('role') === 'button') score += 25;
+                if (r.width >= 65 && r.width <= 320) score += 20;
+                if (r.left < window.innerWidth * 0.65) score += 10;
 
                 if (score > bestScore) {
                     bestScore = score;
@@ -294,18 +297,23 @@
 
         function hasAlreadyFollowed() {
             const nodes = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span')];
-            return nodes.some((el) => isVisible(el) && !el.closest('[role="dialog"]') && isFollowingLabel(textOf(el)));
+            return nodes.some((el) => {
+                if (!isVisible(el) || el.closest('[role="dialog"]')) return false;
+                const r = el.getBoundingClientRect();
+                if (r.top < 60 || r.top > window.innerHeight * 0.85) return false;
+                return isFollowingLabel(textOf(el));
+            });
         }
 
         async function runInstagramFlow() {
             const flow = getFlow();
             const cameFromPr = (document.referrer || '').toLowerCase().includes('pr.social');
-            if (!flow && !cameFromPr) return;
+            if (!flow && !cameFromPr && !isIgProfilePath()) return;
 
             setFlow({ sid: (flow && flow.sid) || SID, phase: 'IN_IG', autoRun: true });
-            await sleep(rand(1300, 1800));
+            await sleep(rand(1500, 2200));
 
-            const deadline = Date.now() + 9000;
+            const deadline = Date.now() + 12000;
             let btn = null;
 
             while (Date.now() < deadline) {
@@ -319,7 +327,11 @@
                 }
 
                 const bodyText = norm(document.body ? document.body.innerText : '');
-                if (bodyText.includes("page n'est malheureusement pas disponible") || bodyText.includes("page isn't available")) {
+                if (
+                    bodyText.includes("page n'est malheureusement pas disponible") ||
+                    bodyText.includes("page isn't available") ||
+                    bodyText.includes("cette page n'est pas disponible")
+                ) {
                     await sleep(600);
                     goBackToPr('UNAVAILABLE');
                     return;
@@ -328,14 +340,17 @@
             }
 
             if (btn) {
-                await sleep(rand(400, 750));
+                await sleep(rand(450, 800));
                 realTap(btn);
                 try {
                     const inner = btn.querySelector('span, div');
-                    if (inner && isVisible(inner)) inner.click();
+                    if (inner && isVisible(inner)) {
+                        realTap(inner);
+                        inner.click();
+                    }
                 } catch (e) {}
 
-                const checkEnd = Date.now() + 3500;
+                const checkEnd = Date.now() + 4500;
                 let confirmed = false;
                 while (Date.now() < checkEnd) {
                     await sleep(300);
@@ -344,13 +359,27 @@
                         break;
                     }
                 }
-                await sleep(rand(900, 1400));
+
+                if (!confirmed) {
+                    const retryBtn = findIgFollowButton();
+                    if (retryBtn) {
+                        realTap(retryBtn);
+                        await sleep(1200);
+                        if (hasAlreadyFollowed() || isFollowingLabel(textOf(retryBtn))) {
+                            confirmed = true;
+                        }
+                    }
+                }
+
+                await sleep(rand(800, 1200));
                 goBackToPr(confirmed ? 'FOLLOWED' : 'CLICKED');
                 return;
             }
 
-            await sleep(500);
-            goBackToPr('NO_BTN');
+            if (flow || cameFromPr) {
+                await sleep(500);
+                goBackToPr('NO_BTN');
+            }
         }
 
         if (document.readyState === 'loading') {
@@ -578,7 +607,6 @@
 
             list.push({ el, taskKey, places });
         }
-        
         if (!list.length) return null;
         list.sort((a, b) => b.places - a.places);
         return list[0];
@@ -821,7 +849,9 @@
         clearFlow();
         setStatus('Arrêté');
     }
-    
+
+
+        
     // ═══════════════════════════════════════════════════════════════
     // 3. PANNEAU FLOTTANT BLEU GAMING (ISOLÉ PAR SESSION)
     // ═══════════════════════════════════════════════════════════════
