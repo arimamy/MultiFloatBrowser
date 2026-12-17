@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mamy_social_8Sessions
 // @namespace    http://tampermonkey.net/
-// @version      2.3
-// @description  Correction clic Suivre sur Instagram mobile WebView (Shadow DOM, popup app/cookies, SVG/ARIA, clic natif) + retour direct vers pr.social/tasks.
+// @version      2.4
+// @description  Panneau visible sur Instagram (mini-HUD d'état) + clic Suivre sécurisé (popups/Shadow DOM/bouton bleu) + retour forcé vers pr.social/tasks.
 // @match        https://pr.social/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
@@ -236,10 +236,70 @@
     const host = window.location.hostname.toLowerCase();
 
     // ═══════════════════════════════════════════════════════════════
-    // 1. MODULE INSTAGRAM : FERMETURE POPUPS + CLIC "SUIVRE" + RETOUR
+    // 1. MODULE INSTAGRAM : MINI-HUD VISIBLE + SUIVRE + RETOUR FORCÉ
     // ═══════════════════════════════════════════════════════════════
     if (host.includes('instagram.com')) {
         let igReturned = false;
+        let igStatusText = 'Initialisation...';
+
+        function ensureIgHUD() {
+            if (!document.body) return;
+            if (!document.getElementById('ms8-ig-css')) {
+                const style = document.createElement('style');
+                style.id = 'ms8-ig-css';
+                style.textContent = `
+                    #ms8-ig-hud {
+                        position: fixed;
+                        bottom: 18px;
+                        left: 50%;
+                        transform: translateX(-50%);
+                        width: 90vw;
+                        max-width: 320px;
+                        background: linear-gradient(160deg, #050c1d 0%, #0a1b42 60%, #040812 100%);
+                        border: 1.5px solid #00d4ff;
+                        border-radius: 10px;
+                        padding: 7px 10px;
+                        font-family: system-ui, -apple-system, sans-serif;
+                        color: #f0f9ff;
+                        z-index: 2147483647;
+                        box-shadow: 0 0 16px rgba(0, 212, 255, 0.4);
+                        font-size: 11px;
+                        user-select: none;
+                    }
+                    .ms8-ig-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+                    .ms8-ig-title { font-weight: 800; font-size: 11px; color: #fff; }
+                    .ms8-ig-badge { font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: #0284c7; border: 1px solid #00f0ff; color: #fff; }
+                    .ms8-ig-st { background: rgba(4, 12, 30, 0.85); border: 1px solid #0369a1; border-radius: 6px; padding: 4px 7px; font-size: 10px; color: #e0f2fe; margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                    .ms8-ig-btn { width: 100%; height: 26px; border-radius: 6px; border: 1px solid #38bdf8; background: linear-gradient(90deg, #0284c7, #2563eb); color: #fff; font-weight: 800; font-size: 10px; cursor: pointer; text-transform: uppercase; }
+                `;
+                (document.head || document.documentElement).appendChild(style);
+            }
+
+            let hud = document.getElementById('ms8-ig-hud');
+            if (!hud) {
+                hud = document.createElement('div');
+                hud.id = 'ms8-ig-hud';
+                hud.innerHTML = `
+                    <div class="ms8-ig-top">
+                        <span class="ms8-ig-title">Mamy_social • Instagram</span>
+                        <span class="ms8-ig-badge">ACTIF</span>
+                    </div>
+                    <div class="ms8-ig-st" id="ms8-ig-st">Initialisation...</div>
+                    <button class="ms8-ig-btn" id="ms8-ig-back" type="button">RETOUR PR.SOCIAL</button>
+                `;
+                document.body.appendChild(hud);
+                document.getElementById('ms8-ig-back').addEventListener('click', () => {
+                    goBackToPr('MANUAL_BACK');
+                });
+            }
+            const stEl = document.getElementById('ms8-ig-st');
+            if (stEl) stEl.textContent = igStatusText;
+        }
+
+        function setIgStatus(msg) {
+            igStatusText = msg;
+            ensureIgHUD();
+        }
 
         function isIgProfilePath() {
             const p = window.location.pathname.replace(/\/+$/, '');
@@ -257,6 +317,7 @@
                 ? flow.returnUrl
                 : TASKS_URL;
 
+            setIgStatus('Retour vers pr.social...');
             setFlow({
                 sid: (flow && flow.sid) || SID,
                 phase: 'RETURN_TO_PR',
@@ -296,7 +357,7 @@
             ];
 
             for (const el of nodes) {
-                if (!isVisible(el)) continue;
+                if (!isVisible(el) || el.closest('#ms8-ig-hud')) continue;
                 const t = norm(textOf(el));
                 const aria = norm(el.getAttribute('aria-label') || '');
                 if (dismissTexts.includes(t) || dismissTexts.includes(aria)) {
@@ -337,7 +398,7 @@
             let bestScore = -1;
 
             for (const el of nodes) {
-                if (!isVisible(el)) continue;
+                if (!isVisible(el) || el.closest('#ms8-ig-hud')) continue;
                 const n = norm(textOf(el));
                 const aria = norm(el.getAttribute('aria-label') || '');
                 const matchesText = isFollowLabel(n);
@@ -346,7 +407,7 @@
                 if (!matchesText && !matchesAria) continue;
 
                 const btn = el.closest('button, div[role="button"], a[role="button"]') || el;
-                if (!isVisible(btn)) continue;
+                if (!isVisible(btn) || btn.closest('#ms8-ig-hud')) continue;
                 if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
 
                 const r = btn.getBoundingClientRect();
@@ -369,7 +430,7 @@
         function hasAlreadyFollowed() {
             const nodes = queryAllDeep(document);
             return nodes.some((el) => {
-                if (!isVisible(el)) return false;
+                if (!isVisible(el) || el.closest('#ms8-ig-hud')) return false;
                 const r = el.getBoundingClientRect();
                 if (r.top < 50 || r.top > window.innerHeight * 0.85) return false;
                 const t = textOf(el);
@@ -379,11 +440,18 @@
         }
 
         async function runInstagramFlow() {
+            ensureIgHUD();
+            const igHudTimer = setInterval(ensureIgHUD, 1000);
+
             const flow = getFlow();
             const cameFromPr = (document.referrer || '').toLowerCase().includes('pr.social');
-            if (!flow && !cameFromPr && !isIgProfilePath()) return;
+            if (!flow && !cameFromPr && !isIgProfilePath()) {
+                setIgStatus('En attente d’un profil...');
+                return;
+            }
 
             setFlow({ sid: (flow && flow.sid) || SID, phase: 'IN_IG', autoRun: true });
+            setIgStatus('Détection du profil...');
             await sleep(rand(1500, 2200));
 
             const deadline = Date.now() + 14000;
@@ -396,7 +464,9 @@
                 if (btn) break;
 
                 if (hasAlreadyFollowed()) {
-                    await sleep(600);
+                    setIgStatus('Déjà suivi ! Retour...');
+                    await sleep(800);
+                    clearInterval(igHudTimer);
                     goBackToPr('ALREADY_FOLLOWED');
                     return;
                 }
@@ -407,10 +477,13 @@
                     bodyText.includes("page isn't available") ||
                     bodyText.includes("cette page n'est pas disponible")
                 ) {
-                    await sleep(600);
+                    setIgStatus('Profil indisponible. Retour...');
+                    await sleep(800);
+                    clearInterval(igHudTimer);
                     goBackToPr('UNAVAILABLE');
                     return;
                 }
+                setIgStatus('Recherche bouton Suivre...');
                 await sleep(350);
             }
 
@@ -418,6 +491,7 @@
                 for (let attempt = 1; attempt <= 3; attempt++) {
                     dismissIgPopups();
                     const targetBtn = findIgFollowButton() || btn;
+                    setIgStatus(`Clic Suivre (${attempt}/3)...`);
                     await sleep(rand(350, 650));
 
                     realTap(targetBtn);
@@ -432,21 +506,29 @@
                     while (Date.now() < checkEnd) {
                         await sleep(250);
                         if (hasAlreadyFollowed() || isFollowingLabel(textOf(targetBtn))) {
+                            setIgStatus('Suivi confirmé ! Retour...');
                             await sleep(rand(700, 1100));
+                            clearInterval(igHudTimer);
                             goBackToPr('FOLLOWED');
                             return;
                         }
                     }
                 }
 
+                setIgStatus('Clic envoyé, retour pr.social...');
                 await sleep(rand(700, 1100));
+                clearInterval(igHudTimer);
                 goBackToPr('CLICKED');
                 return;
             }
 
             if (flow || cameFromPr) {
-                await sleep(500);
+                setIgStatus('Bouton introuvable. Retour...');
+                await sleep(700);
+                clearInterval(igHudTimer);
                 goBackToPr('NO_BTN');
+            } else {
+                setIgStatus('Bouton Suivre introuvable.');
             }
         }
 
@@ -520,7 +602,8 @@
     function alive(id) {
         return running && id === runId;
     }
-async function waitStep(ms, label, id) {
+
+    async function waitStep(ms, label, id) {
         const end = Date.now() + ms;
         while (Date.now() < end && alive(id)) {
             if (paused) {
@@ -859,7 +942,6 @@ async function waitStep(ms, label, id) {
                         await sleep(rand(1100, 1600));
                     }
 
-    
                     setStatus('Récupération lien IG');
                     const igLink = await waitIgLink(4500, id);
                     if (!alive(id)) break;
