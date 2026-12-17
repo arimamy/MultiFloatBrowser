@@ -16,6 +16,7 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -268,9 +269,26 @@ abstract class BaseFloatingSessionService : Service() {
 
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val targetUrl = request?.url?.toString() ?: return false
+                    if (targetUrl.startsWith("intent://")) {
+                        val fallbackUrl = request.url?.getQueryParameter("browser_fallback_url")
+                        if (!fallbackUrl.isNullOrBlank()) {
+                            view?.loadUrl(fallbackUrl)
+                            return true
+                        }
+                        return true
+                    }
+                    view?.loadUrl(targetUrl)
+                    return true
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (url != null && url.contains("pr.social")) {
+                    if (url != null && (url.contains("pr.social") || url.contains("instagram.com"))) {
                         injectUserScript(view)
                     }
                 }
